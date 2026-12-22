@@ -1,0 +1,13 @@
+{
+  "name": "MyClothAI — Virtual Wardrobe",
+  "short_name": "MyClothAI",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f3ede3",
+  "theme_color": "#f3ede3",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
