@@ -72,10 +72,17 @@ it's uploaded and AI-tagged in the background, so you can keep shooting. If live
 the app falls back to your phone's own camera. To install it like an app, use **Share → Add to Home Screen** on iOS
 or **⋮ → Install app** on Android.
 
-To deploy, use Vercel or Netlify and add the two `VITE_` env vars. A deployed site is https, so the camera works there without extra steps.
+To deploy, use Vercel or Netlify and add the two `VITE_` env vars. `vercel.json` and `public/_headers` set the
+cross-origin isolation headers that let background removal use every CPU core. Without them it still works, just slower. A deployed site is https, so the camera works there without extra steps.
 
 ## Features
 - **Snap or bulk-upload.** Each photo is resized, uploaded, AI-tagged, and saved. You can upload many at once.
+- **Studio shots (on by default).** Each photo gets an e-commerce product look: the background is removed,
+  colour cast and exposure are corrected, and the piece is centred on a white 4:5 backdrop with a soft shadow.
+  It all runs on the device with a segmentation model (`@imgly/background-removal`), and nothing is AI-generated.
+  The untouched original is kept as `<id>.jpg` next to `<id>.studio.jpg`, so any studio shot can be undone from the
+  item editor, and older pieces can be converted there too. The first use downloads the model once
+  (~40 MB on phones, ~80 MB on computers), and it's cached after that. Turn it off with the **Studio shots** switch.
 - **Smart catalogue.** Filter by category, search by color, fabric, or style, and edit any AI tag.
   Add notes for the stylist, such as "runs small" or "only for work".
 - **AI stylist.** Pick an occasion (or describe one), the weather, a vibe, and how many looks you want.
@@ -84,6 +91,10 @@ To deploy, use Vercel or Netlify and add the two `VITE_` env vars. A deployed si
 - **Style this piece.** Open any item and build every outfit around it.
 - **Wardrobe gap.** The stylist suggests the one piece that would unlock the most new outfits.
 - **Lookbook.** Save your favourite looks to the Saved tab.
+
+## Licence note
+`@imgly/background-removal` is licensed under the **AGPL-3.0**. Using it is fine while this project's source is public.
+If you ever make the app closed-source, swap it out or buy a commercial licence from IMG.LY.
 
 ## Project layout
 ```

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CATEGORIES, SEASONS, FORMALITY } from '../lib/constants'
+import { isStudio } from '../hooks/useWardrobe'
 
 const toList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean)
 
@@ -11,6 +12,21 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
   }))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
+  const [studioBusy, setStudioBusy] = useState(null) // null | label
+
+  async function studio() {
+    setStudioBusy('Removing background…'); setErr(null)
+    try {
+      await wardrobe.makeStudio(item, (stage, p) => stage === 'download' && setStudioBusy(`Getting studio tools ready… ${Math.round(p * 100)}%`))
+    } catch (e) {
+      setErr(e.name === 'StudioSkip' || /cut out|separate/i.test(e.message) ? `${e.message}. Try a photo with a plainer background.` : e.message)
+    } finally { setStudioBusy(null) }
+  }
+
+  async function revert() {
+    setStudioBusy('Restoring original…'); setErr(null)
+    try { await wardrobe.revertStudio(item) } catch (e) { setErr(e.message) } finally { setStudioBusy(null) }
+  }
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
 
   useEffect(() => {
@@ -44,6 +60,14 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
       <div className="modal" role="dialog" aria-modal="true" aria-label={`Edit ${item.name}`}>
         <div className="modal-img">
           <img src={wardrobe.urlFor(item)} alt={item.name} />
+          {studioBusy && <div className="modal-img-busy"><span className="dot-pulse" /> {studioBusy}</div>}
+          <div className="studio-actions">
+            {isStudio(item) ? (
+              <button className="btn tiny" onClick={revert} disabled={!!studioBusy || busy}>↺ Use original photo</button>
+            ) : (
+              <button className="btn tiny" onClick={studio} disabled={!!studioBusy || busy}>✦ Make studio shot</button>
+            )}
+          </div>
         </div>
         <div className="modal-form">
           <div className="row between">

@@ -239,6 +239,18 @@ input[type=range] { accent-color: var(--accent); width: 100%; }
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
+/* ---------- Studio shots ---------- */
+.studio-toggle { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 8px 14px 8px 8px; font-weight: 500; font-size: 14px; color: var(--ink-2); }
+.studio-knob { width: 30px; height: 18px; border-radius: 999px; background: var(--line); position: relative; transition: background .2s; flex-shrink: 0; }
+.studio-knob::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .2s; }
+.studio-toggle.on { border-color: var(--accent-soft); color: var(--ink); }
+.studio-toggle.on .studio-knob { background: var(--accent); }
+.studio-toggle.on .studio-knob::after { transform: translateX(12px); }
+.modal-img { position: relative; }
+.studio-actions { position: absolute; left: 12px; bottom: 12px; }
+.studio-actions .btn { background: rgba(255,252,246,.94); backdrop-filter: blur(6px); }
+.modal-img-busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(255,252,246,.8); font-size: 14px; font-weight: 500; text-align: center; padding: 20px; }
+
 /* ---------- Visibility helpers ---------- */
 .show-mobile { display: none; }
 .tab-icon { display: none; }
@@ -306,7 +318,10 @@ input[type=range] { accent-color: var(--accent); width: 100%; }
   .main { padding-top: 20px; }
   .section-head { margin-bottom: 16px; align-items: center; flex-wrap: nowrap; }
   .section-head .display { margin: 0; }
+  .section-head { flex-wrap: wrap; }
+  .add-actions { width: 100%; flex-wrap: nowrap; }
   .add-actions .btn { padding: 9px 14px; }
+  .add-actions .btn, .add-actions .studio-toggle { flex: 1; justify-content: center; min-height: 44px; }
 
   /* Filters: one swipeable row instead of a wrapping wall of chips */
   .toolbar { flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 16px; }

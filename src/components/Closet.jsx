@@ -10,6 +10,10 @@ export default function Closet({ wardrobe, onStyle }) {
   const [pending, setPending] = useState([])
   const [editing, setEditing] = useState(null)
   const [cameraOpen, setCameraOpen] = useState(false)
+  const [studio, setStudio] = useState(() => localStorage.getItem('studio') !== 'off')
+  const studioRef = useRef(studio)
+  studioRef.current = studio
+  const toggleStudio = () => setStudio((v) => { localStorage.setItem('studio', v ? 'off' : 'on'); return !v })
   const queueRef = useRef(Promise.resolve())
   const cameraRef = useRef(null)
   const uploadRef = useRef(null)
@@ -37,8 +41,12 @@ export default function Closet({ wardrobe, onStyle }) {
     // One shared queue, so rapid camera shots upload one after another instead of all at once.
     for (const job of jobs) {
       queueRef.current = queueRef.current.then(async () => {
+        const patch = (p) => setPending((list) => list.map((j) => (j.id === job.id ? { ...j, ...p } : j)))
         try {
-          await addItem(job.file)
+          await addItem(job.file, {
+            studio: studioRef.current,
+            onStage: (stage, detail) => patch(stage === 'download' ? { stage, progress: detail } : { stage, note: detail ?? undefined }),
+          })
           setPending((p) => p.filter((j) => j.id !== job.id))
           URL.revokeObjectURL(job.preview)
         } catch (e) {
@@ -75,6 +83,10 @@ export default function Closet({ wardrobe, onStyle }) {
             <CameraIcon /> Take photo
           </button>
           <button className="btn" onClick={() => uploadRef.current?.click()}><UploadIcon /> Upload</button>
+          <button className={studio ? 'studio-toggle on' : 'studio-toggle'} onClick={toggleStudio} role="switch" aria-checked={studio}
+            title="Remove the background and fix the lighting for a clean product photo">
+            <span className="studio-knob" /> Studio shots
+          </button>
           <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden
             onChange={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
           <input ref={uploadRef} type="file" accept="image/*" multiple hidden
@@ -110,7 +122,7 @@ export default function Closet({ wardrobe, onStyle }) {
               <div className="card-img"><img src={job.preview} alt="" /></div>
               <div className="card-body">
                 {job.status === 'working' ? (
-                  <p className="muted small"><span className="dot-pulse" /> Analyzing with AI…</p>
+                  <p className="muted small"><span className="dot-pulse" /> {stageLabel(job)}</p>
                 ) : (
                   <>
                     <p className="error-text small">{job.error}</p>
@@ -166,6 +178,17 @@ export default function Closet({ wardrobe, onStyle }) {
       )}
     </section>
   )
+}
+
+function stageLabel(job) {
+  switch (job.stage) {
+    case 'download': return `Getting studio tools ready… ${Math.round((job.progress || 0) * 100)}%`
+    case 'studio': return 'Removing background…'
+    case 'studio-skipped':
+    case 'upload': return job.note ? 'Kept the original photo' : 'Saving…'
+    case 'ai': return 'Tagging with AI…'
+    default: return 'Preparing…'
+  }
 }
 
 function DropZone({ onFiles, onPick, onCamera }) {

@@ -27,9 +27,9 @@ function draw(src, maxDim) {
   return canvas
 }
 
-export async function prepareImage(file) {
+export async function prepareImage(file, maxDim = 1200) {
   const bmp = await loadBitmap(file)
-  const big = draw(bmp, 1200)
+  const big = draw(bmp, maxDim)
   const blob = await new Promise((res, rej) =>
     big.toBlob((b) => (b ? res(b) : rej(new Error('Could not process image'))), 'image/jpeg', 0.85)
   )

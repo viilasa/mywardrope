@@ -1,0 +1,4 @@
+# Netlify / Cloudflare Pages: lets the in-browser background removal use every CPU core.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
