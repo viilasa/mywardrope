@@ -3,18 +3,22 @@ import { CATEGORIES, FORMALITY, swatch } from '../lib/constants'
 import ItemEditor from './ItemEditor'
 import CameraCapture from './CameraCapture'
 
-export default function Closet({ wardrobe, onStyle }) {
-  const { items, loading, error, addItem } = wardrobe
+export default function Closet({ wardrobe, onStyle, profileState }) {
+  const { items, loading, error, jobs: pending, addPhotos, cancelJob, retryJob, dismissJob } = wardrobe
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
-  const [pending, setPending] = useState([])
   const [editing, setEditing] = useState(null)
   const [cameraOpen, setCameraOpen] = useState(false)
-  const [studio, setStudio] = useState(() => localStorage.getItem('studio') !== 'off')
-  const studioRef = useRef(studio)
-  studioRef.current = studio
-  const toggleStudio = () => setStudio((v) => { localStorage.setItem('studio', v ? 'off' : 'on'); return !v })
-  const queueRef = useRef(Promise.resolve())
+  // The studio switch is saved on the user's profile (falls back to this device if profiles aren't set up).
+  const profile = profileState?.profile
+  const [localStudio, setLocalStudio] = useState(() => localStorage.getItem('studio') !== 'off')
+  const studio = profile ? profile.studio_default : localStudio
+  const toggleStudio = () => {
+    const next = !studio
+    localStorage.setItem('studio', next ? 'on' : 'off')
+    setLocalStudio(next)
+    if (profile) profileState.save({ studio_default: next }).catch(() => {})
+  }
   const cameraRef = useRef(null)
   const uploadRef = useRef(null)
 
@@ -33,41 +37,17 @@ export default function Closet({ wardrobe, onStyle }) {
     })
   }, [items, filter, query])
 
-  async function handleFiles(fileList) {
+  // Photos are processed by a shared background queue (useWardrobe), so they keep going
+  // while you browse other pieces, open the editor or switch tabs.
+  function handleFiles(fileList) {
     const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name))
-    if (!files.length) return
-    const jobs = files.map((file) => ({ id: crypto.randomUUID(), file, preview: URL.createObjectURL(file), status: 'working' }))
-    setPending((p) => [...jobs, ...p])
-    // One shared queue, so rapid camera shots upload one after another instead of all at once.
-    for (const job of jobs) {
-      queueRef.current = queueRef.current.then(async () => {
-        const patch = (p) => setPending((list) => list.map((j) => (j.id === job.id ? { ...j, ...p } : j)))
-        try {
-          await addItem(job.file, {
-            studio: studioRef.current,
-            onStage: (stage, detail) => patch(stage === 'download' ? { stage, progress: detail } : { stage, note: detail ?? undefined }),
-          })
-          setPending((p) => p.filter((j) => j.id !== job.id))
-          URL.revokeObjectURL(job.preview)
-        } catch (e) {
-          setPending((p) => p.map((j) => (j.id === job.id ? { ...j, status: 'error', error: e.message } : j)))
-        }
-      })
-    }
+    addPhotos(files, { studio })
   }
 
-  const working = pending.filter((j) => j.status === 'working').length
+  const working = pending.filter((j) => j.status !== 'error').length
   const openNativeCamera = () => { setCameraOpen(false); cameraRef.current?.click() }
   const openLibrary = () => { setCameraOpen(false); uploadRef.current?.click() }
 
-  const retry = (job) => {
-    setPending((p) => p.filter((j) => j.id !== job.id))
-    handleFiles([job.file])
-  }
-  const dismiss = (job) => {
-    URL.revokeObjectURL(job.preview)
-    setPending((p) => p.filter((j) => j.id !== job.id))
-  }
 
   const editingItem = items.find((i) => i.id === editing)
 
@@ -119,16 +99,25 @@ export default function Closet({ wardrobe, onStyle }) {
         <div className="grid">
           {pending.map((job) => (
             <div key={job.id} className={`card pending ${job.status}`}>
-              <div className="card-img"><img src={job.preview} alt="" /></div>
+              <div className="card-img">
+                <img src={job.preview} alt="" />
+                {job.status !== 'error' && (
+                  <button className="job-cancel" onClick={() => cancelJob(job.id)} aria-label="Cancel this photo" title="Cancel">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                )}
+              </div>
               <div className="card-body">
-                {job.status === 'working' ? (
+                {job.status === 'queued' ? (
+                  <p className="muted small">Waiting…</p>
+                ) : job.status === 'working' ? (
                   <p className="muted small"><span className="dot-pulse" /> {stageLabel(job)}</p>
                 ) : (
                   <>
                     <p className="error-text small">{job.error}</p>
                     <div className="row gap-s">
-                      <button className="btn tiny" onClick={() => retry(job)}>Retry</button>
-                      <button className="btn tiny ghost" onClick={() => dismiss(job)}>Dismiss</button>
+                      <button className="btn tiny" onClick={() => retryJob(job.id)}>Retry</button>
+                      <button className="btn tiny ghost" onClick={() => dismissJob(job.id)}>Dismiss</button>
                     </div>
                   </>
                 )}

@@ -1,200 +1,91 @@
-// "Studio shot": turn a casual photo of a garment into an e-commerce style product image.
-// Everything runs on the device and nothing is generated:
-//   1. background removal (segmentation model, @imgly/background-removal, runs in the browser)
-//   2. lighting correction with plain image maths (white balance, exposure, levels, gentle contrast, vibrance)
-//   3. compose: centred on a clean 4:5 studio backdrop with a soft drop shadow
+// Main-thread side of the studio pipeline: hands photos to a background worker and lets callers cancel.
+import { StudioSkip } from './studioCore'
 
-const OUT_W = 1200
-const OUT_H = 1500
-const WORK_MAX = 1280 // processing resolution (keeps phones fast)
+export { StudioSkip }
 
-export class StudioSkip extends Error { name = 'StudioSkip' }
+export class Cancelled extends Error { name = 'Cancelled' }
 
-let libPromise = null
-const loadLib = () => (libPromise ??= import('@imgly/background-removal'))
+const small = () => window.matchMedia?.('(pointer: coarse)').matches
 
-const isPhone = () => window.matchMedia?.('(pointer: coarse)').matches
-function bgConfig(onProgress) {
-  return {
-    // The small quantized model (~40 MB) on phones, the default (~80 MB) on computers.
-    model: isPhone() ? 'isnet_quint8' : 'isnet_fp16',
-    device: 'cpu',
-    output: { format: 'image/png', type: 'foreground' },
-    progress: (key, current, total) => {
-      if (onProgress && total && /fetch/i.test(key)) onProgress(Math.min(1, current / total))
-    },
+let worker = null
+let workerBroken = false
+const waiting = new Map() // id → { resolve, reject, onProgress, blob, options }
+
+function getWorker() {
+  if (worker || workerBroken) return worker
+  try {
+    worker = new Worker(new URL('./studio.worker.js', import.meta.url), { type: 'module' })
+  } catch {
+    workerBroken = true
+    return null
+  }
+  worker.onmessage = ({ data }) => {
+    const job = waiting.get(data.id)
+    if (!job) return
+    if (data.type === 'progress') return job.onProgress?.(data.p)
+    waiting.delete(data.id)
+    if (data.type === 'done') job.resolve(data.blob)
+    else job.reject(data.name === 'StudioSkip' ? new StudioSkip(data.message) : new Error(data.message))
+  }
+  worker.onerror = (e) => {
+    // The worker script itself failed to load (very old browser): fall back to the main thread.
+    e.preventDefault?.()
+    workerBroken = true
+    resetWorker(new Error('worker-unavailable'))
+  }
+  return worker
+}
+
+function resetWorker(reason) {
+  worker?.terminate()
+  worker = null
+  for (const [, job] of waiting) job.reject(reason)
+  waiting.clear()
+}
+
+/** Stop one job: kill the worker, then restart any other jobs that were sharing it. */
+function cancelJob(id) {
+  waiting.delete(id)
+  worker?.terminate()
+  worker = null
+  if (!waiting.size) return
+  const w = getWorker()
+  for (const [otherId, job] of waiting) {
+    if (w) w.postMessage({ id: otherId, blob: job.blob, options: job.options })
+    else job.reject(new Error('worker-unavailable'))
   }
 }
 
-/** Download + warm up the model ahead of time (optional). */
-export async function preloadStudio(onProgress) {
-  const lib = await loadLib()
-  await lib.preload(bgConfig(onProgress))
-}
-
-async function toBitmap(blob) {
-  try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }) } catch { /* fallback */ }
-  const url = URL.createObjectURL(blob)
-  try { const img = new Image(); img.src = url; await img.decode(); return img } finally { URL.revokeObjectURL(url) }
-}
-
-function canvas(w, h) {
-  const c = document.createElement('canvas')
-  c.width = w; c.height = h
-  return c
-}
-
-const lum = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-function percentile(hist, total, p) {
-  const target = total * p
-  let acc = 0
-  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= target) return i }
-  return 255
+async function onMainThread(file, opts) {
+  const { studioShotCore } = await import('./studioCore')
+  return studioShotCore(file, opts)
 }
 
 /**
- * Work out the lighting fix from the original photo and the cutout mask.
- * The removed background tells us about the room's light: its colour cast and how dim it was.
+ * Photo (File/Blob) → studio product shot (JPEG Blob).
+ * Pass an AbortSignal to cancel: a running job is stopped immediately.
  */
-function lightingLUT(orig, alpha) {
-  const n = alpha.length
-  let bR = 0, bG = 0, bB = 0, bN = 0
-  const fgHist = new Uint32Array(256)
-  let fN = 0
-  for (let i = 0; i < n; i++) {
-    const a = alpha[i], o = i * 4
-    const r = orig[o], g = orig[o + 1], b = orig[o + 2]
-    if (a < 16) {
-      const l = lum(r, g, b)
-      if (l > 12 && l < 248) { bR += r; bG += g; bB += b; bN++ } // skip clipped pixels
-    } else if (a > 200) {
-      fgHist[Math.round(lum(r, g, b))]++; fN++
-    }
-  }
+export function studioShot(file, { onProgress, signal, backdrop } = {}) {
+  if (signal?.aborted) return Promise.reject(new Cancelled('Cancelled'))
+  const options = { backdrop, small: small() }
+  const w = getWorker()
+  if (!w) return onMainThread(file, { ...options, onProgress })
 
-  // 1. White balance from the background (clothing colours themselves are never used as a reference).
-  let gains = [1, 1, 1]
-  let bgL = null
-  if (bN > n * 0.02) {
-    const m = [bR / bN, bG / bN, bB / bN]
-    const gray = (m[0] + m[1] + m[2]) / 3
-    gains = m.map((v) => {
-      const g = 1 + (gray / Math.max(v, 1) - 1) * 0.6 // correct 60% of the cast: keeps it natural
-      return Math.min(1.2, Math.max(0.85, g))
+  const id = crypto.randomUUID()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      // Inference can't be interrupted from outside, so stop the worker. The next job starts a fresh one
+      // (the model is cached, so that only takes a moment).
+      cancelJob(id)
+      reject(new Cancelled('Cancelled'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const done = (fn) => (v) => { signal?.removeEventListener('abort', onAbort); fn(v) }
+    waiting.set(id, {
+      onProgress, blob: file, options,
+      resolve: done(resolve),
+      reject: done((e) => (e?.message === 'worker-unavailable' ? onMainThread(file, { ...options, onProgress }).then(resolve, reject) : reject(e))),
     })
-    bgL = lum(m[0] * gains[0], m[1] * gains[1], m[2] * gains[2])
-  }
-
-  // 2. Exposure: a dim room (dark background) means the whole shot was under-lit.
-  const p50 = percentile(fgHist, fN, 0.5)
-  const p995 = percentile(fgHist, fN, 0.995)
-  const p005 = percentile(fgHist, fN, 0.005)
-  let exp = bgL != null ? (0.8 * 255) / Math.max(bgL, 1) : 150 / Math.max(p50, 1)
-  exp = Math.min(1.45, Math.max(1, exp))
-  exp = Math.max(1, Math.min(exp, 250 / Math.max(p995, 1))) // never blow out the brightest fabric
-
-  // 3. Levels: set a gentle black point so the piece doesn't look washed out.
-  const bp = Math.min(p005 * exp, 18)
-  const scale = 255 / (255 - bp)
-
-  // 4. Gentle S-curve for a bit of studio "pop".
-  const curve = (x) => x - 0.35 * x * (1 - x) * (1 - 2 * x)
-
-  return gains.map((g) => {
-    const lut = new Uint8ClampedArray(256)
-    for (let v = 0; v < 256; v++) {
-      const lv = Math.max(0, v * g * exp - bp) * scale
-      lut[v] = Math.round(curve(Math.min(1, lv / 255)) * 255)
-    }
-    return lut
+    w.postMessage({ id, blob: file, options })
   })
-}
-
-/** Photo (File/Blob) → studio product shot (JPEG Blob, 1200×1500). Throws StudioSkip if no garment was found. */
-export async function studioShot(file, { onProgress, backdrop = 'white' } = {}) {
-  // Work at a moderate resolution, orientation fixed.
-  const bmp = await toBitmap(file)
-  const s = Math.min(1, WORK_MAX / Math.max(bmp.width, bmp.height))
-  const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s)
-  const work = canvas(w, h)
-  const wctx = work.getContext('2d', { willReadFrequently: true })
-  wctx.drawImage(bmp, 0, 0, w, h)
-  bmp.close?.()
-  const orig = wctx.getImageData(0, 0, w, h)
-  const workBlob = await new Promise((res) => work.toBlob(res, 'image/png'))
-
-  // 1. Background removal.
-  const lib = await loadLib()
-  const cutBlob = await lib.removeBackground(workBlob, bgConfig(onProgress))
-  const cutBmp = await toBitmap(cutBlob)
-  const cut = canvas(w, h)
-  const cctx = cut.getContext('2d', { willReadFrequently: true })
-  cctx.drawImage(cutBmp, 0, 0, w, h)
-  cutBmp.close?.()
-  const cutData = cctx.getImageData(0, 0, w, h)
-  const px = cutData.data
-
-  // Mask + bounding box of the garment.
-  const alpha = new Uint8Array(w * h)
-  let minX = w, minY = h, maxX = -1, maxY = -1, covered = 0
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x
-      const a = px[i * 4 + 3]
-      alpha[i] = a
-      if (a > 24) {
-        covered++
-        if (x < minX) minX = x; if (x > maxX) maxX = x
-        if (y < minY) minY = y; if (y > maxY) maxY = y
-      }
-    }
-  }
-  const frac = covered / (w * h)
-  if (maxX < 0 || frac < 0.02) throw new StudioSkip('No clothing found to cut out')
-  if (frac > 0.97) throw new StudioSkip('Could not separate the piece from the background')
-
-  // 2. Lighting correction on the garment pixels; slightly firm up soft edges to avoid halos.
-  const [lr, lg, lb] = lightingLUT(orig.data, alpha)
-  for (let i = 0; i < alpha.length; i++) {
-    const o = i * 4
-    const a = alpha[i]
-    if (a === 0) continue
-    let r = lr[orig.data[o]], g = lg[orig.data[o + 1]], b = lb[orig.data[o + 2]]
-    // Vibrance: lift muted colours a little, leave saturated ones alone.
-    const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
-    const sat = mx === 0 ? 0 : (mx - mn) / mx
-    const boost = 0.08 * (1 - sat)
-    const avg = (r + g + b) / 3
-    r += (r - avg) * boost; g += (g - avg) * boost; b += (b - avg) * boost
-    px[o] = r; px[o + 1] = g; px[o + 2] = b
-    const t = Math.min(1, Math.max(0, (a - 20) / 215)) // smoothstep 20..235
-    px[o + 3] = Math.round(t * t * (3 - 2 * t) * 255)
-  }
-  cctx.putImageData(cutData, 0, 0)
-
-  // 3. Compose on the studio backdrop.
-  const out = canvas(OUT_W, OUT_H)
-  const ctx = out.getContext('2d')
-  if (backdrop === 'studio') {
-    const grad = ctx.createRadialGradient(OUT_W / 2, OUT_H * 0.42, OUT_W * 0.1, OUT_W / 2, OUT_H * 0.5, OUT_H * 0.75)
-    grad.addColorStop(0, '#fbfbf9'); grad.addColorStop(1, '#e9e8e4')
-    ctx.fillStyle = grad
-  } else {
-    ctx.fillStyle = '#ffffff'
-  }
-  ctx.fillRect(0, 0, OUT_W, OUT_H)
-
-  const bw = maxX - minX + 1, bh = maxY - minY + 1
-  const fit = Math.min((OUT_W * 0.8) / bw, (OUT_H * 0.82) / bh, 3)
-  const dw = bw * fit, dh = bh * fit
-  const dx = (OUT_W - dw) / 2
-  const dy = OUT_H * 0.48 - dh / 2
-  ctx.imageSmoothingQuality = 'high'
-  ctx.shadowColor = 'rgba(30, 26, 20, 0.16)'
-  ctx.shadowBlur = 42
-  ctx.shadowOffsetY = 18
-  ctx.drawImage(cut, minX, minY, bw, bh, dx, dy, dw, dh)
-
-  return await new Promise((res, rej) => out.toBlob((b) => (b ? res(b) : rej(new Error('Could not render studio shot'))), 'image/jpeg', 0.9))
 }

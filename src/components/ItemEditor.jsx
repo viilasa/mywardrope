@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CATEGORIES, SEASONS, FORMALITY } from '../lib/constants'
 import { isStudio } from '../hooks/useWardrobe'
+import { useToast } from './Toaster'
 
 const toList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean)
 
@@ -12,20 +13,34 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
   }))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
+  const { toast } = useToast()
   const [studioBusy, setStudioBusy] = useState(null) // null | label
+  const studioCtrl = useRef(null)
 
   async function studio() {
+    const ctrl = new AbortController()
+    studioCtrl.current = ctrl
     setStudioBusy('Removing background…'); setErr(null)
     try {
-      await wardrobe.makeStudio(item, (stage, p) => stage === 'download' && setStudioBusy(`Getting studio tools ready… ${Math.round(p * 100)}%`))
+      await wardrobe.makeStudio(item, (stage, p) => stage === 'download' && !ctrl.signal.aborted && setStudioBusy(`Getting studio tools ready… ${Math.round(p * 100)}%`), ctrl.signal)
+      toast({ type: 'success', message: 'Studio shot ready' })
     } catch (e) {
+      if (e.name === 'Cancelled' || e.name === 'AbortError') return
       setErr(e.name === 'StudioSkip' || /cut out|separate/i.test(e.message) ? `${e.message}. Try a photo with a plainer background.` : e.message)
-    } finally { setStudioBusy(null) }
+    } finally {
+      if (studioCtrl.current === ctrl) { studioCtrl.current = null; setStudioBusy(null) }
+    }
   }
+  const cancelStudio = () => { studioCtrl.current?.abort(); studioCtrl.current = null; setStudioBusy(null) }
+  // Closing the editor stops a studio shot that's still running.
+  useEffect(() => () => studioCtrl.current?.abort(), [])
 
   async function revert() {
     setStudioBusy('Restoring original…'); setErr(null)
-    try { await wardrobe.revertStudio(item) } catch (e) { setErr(e.message) } finally { setStudioBusy(null) }
+    try {
+      await wardrobe.revertStudio(item)
+      toast({ type: 'success', message: 'Original photo restored' })
+    } catch (e) { setErr(e.message) } finally { setStudioBusy(null) }
   }
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
 
@@ -41,14 +56,22 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
       await wardrobe.updateItem(item.id, {
         ...form, colors: toList(form.colors), style_tags: toList(form.style_tags), formality: Number(form.formality),
       })
+      toast({ type: 'success', message: 'Changes saved' })
       onClose()
     } catch (e) { setErr(e.message) } finally { setBusy(false) }
   }
 
-  async function remove() {
-    if (!window.confirm(`Remove "${item.name}" from your closet?`)) return
-    setBusy(true)
-    try { await wardrobe.deleteItem(item); onClose() } catch (e) { setErr(e.message); setBusy(false) }
+  // Undoable delete: the piece disappears now and is only really deleted when the toast runs out.
+  function remove() {
+    studioCtrl.current?.abort()
+    const pending = wardrobe.softDelete(item)
+    onClose()
+    toast({
+      type: 'delete',
+      message: `Deleted “${item.name}”`,
+      action: { label: 'Undo', onClick: pending.undo },
+      onExpire: () => pending.commit().catch((e) => toast({ type: 'error', message: `Couldn't delete: ${e.message}` })),
+    })
   }
 
   const toggleSeason = (s) => setForm((f) => ({
@@ -60,7 +83,17 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
       <div className="modal" role="dialog" aria-modal="true" aria-label={`Edit ${item.name}`}>
         <div className="modal-img">
           <img src={wardrobe.urlFor(item)} alt={item.name} />
-          {studioBusy && <div className="modal-img-busy"><span className="dot-pulse" /> {studioBusy}</div>}
+          {studioBusy && (
+            <div className="modal-img-busy">
+              <span><span className="dot-pulse" /> {studioBusy}
+                {studioCtrl.current && (
+                  <button className="job-cancel" onClick={cancelStudio} aria-label="Cancel studio shot" title="Cancel">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
           <div className="studio-actions">
             {isStudio(item) ? (
               <button className="btn tiny" onClick={revert} disabled={!!studioBusy || busy}>↺ Use original photo</button>

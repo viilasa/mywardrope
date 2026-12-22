@@ -5,6 +5,7 @@ export async function chatJSON<T>(opts: {
   name: string
   schema: Record<string, unknown>
   messages: unknown[]
+  maxTokens?: number
 }): Promise<T> {
   const apiKey = Deno.env.get('OPENAI_API_KEY')
   if (!apiKey) throw new Error('OPENAI_API_KEY secret is not set on the Supabase project.')
@@ -16,6 +17,7 @@ export async function chatJSON<T>(opts: {
     body: JSON.stringify({
       model,
       messages: opts.messages,
+      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
       response_format: {
         type: 'json_schema',
         json_schema: { name: opts.name, strict: true, schema: opts.schema },

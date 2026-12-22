@@ -2,12 +2,13 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders, json } from '../_shared/cors.ts'
 import { chatJSON } from '../_shared/openai.ts'
+import { closetCapacity, outfitKey } from '../_shared/closet.ts'
 
 type Item = {
   id: string; name: string; category: string; subcategory: string; colors: string[]; pattern: string
   material: string; style_tags: string[]; seasons: string[]; formality: number; notes: string
 }
-type AIOutfit = { name: string; item_numbers: number[]; why_it_works: string; styling_tip: string; color_story: string }
+type AIOutfit = { name: string; item_numbers: number[]; why_it_works: string; color_story: string }
 type AIResult = { outfits: AIOutfit[]; wardrobe_gap: string }
 
 const schema = {
@@ -20,17 +21,16 @@ const schema = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['name', 'item_numbers', 'why_it_works', 'styling_tip', 'color_story'],
+        required: ['name', 'item_numbers', 'why_it_works', 'color_story'],
         properties: {
-          name: { type: 'string', description: 'Evocative 2-5 word outfit name' },
+          name: { type: 'string', description: 'Outfit name, 2-4 words' },
           item_numbers: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the wardrobe items used' },
-          why_it_works: { type: 'string', description: '1-2 sentences on why this combination works for the brief' },
-          styling_tip: { type: 'string', description: 'One concrete tip: tuck, roll, layer, accessorize...' },
-          color_story: { type: 'string', description: 'Very short, e.g. "Navy + cream + tan"' },
+          why_it_works: { type: 'string', description: 'One short line, at most 12 words' },
+          color_story: { type: 'string', description: 'Colours only, e.g. "Navy + cream + tan"' },
         },
       },
     },
-    wardrobe_gap: { type: 'string', description: 'One piece that would unlock many more outfits for this brief, or empty string' },
+    wardrobe_gap: { type: 'string', description: 'One piece that would unlock more outfits, at most 8 words, or empty string' },
   },
 }
 
@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
     const occasion = String(body.occasion ?? '').slice(0, 200)
     const weather = String(body.weather ?? '').slice(0, 100)
     const vibe = String(body.vibe ?? '').slice(0, 300)
-    const count = Math.min(6, Math.max(1, Number(body.count) || 3))
+    let count = Math.min(6, Math.max(1, Number(body.count) || 3))
     const anchorId: string | null = body.anchor_id ?? null
 
     const { data, error } = await supabase
@@ -56,11 +56,11 @@ Deno.serve(async (req) => {
     if (error) throw error
     const items = (data ?? []) as Item[]
 
-    const hasBase = items.some((i) => i.category === 'dress') ||
-      (items.some((i) => i.category === 'top') && items.some((i) => i.category === 'bottom'))
-    if (!hasBase) {
-      return json({ error: 'Add at least one top and one bottom (or a dress/jumpsuit) so I can build outfits.' }, 400)
-    }
+    // Don't spend an AI call on a closet that can't make an outfit, and never ask for more
+    // distinct looks than it can actually make.
+    const capacity = closetCapacity(items, anchorId)
+    if (capacity.max === 0) return json({ error: capacity.missing, code: 'not_enough_pieces' }, 400)
+    count = Math.min(count, capacity.max)
 
     const lines = items.map((it, i) =>
       `${i}: ${it.name} | ${it.category}${it.subcategory ? '/' + it.subcategory : ''} | colors: ${it.colors.join(', ') || '?'}` +
@@ -69,12 +69,23 @@ Deno.serve(async (req) => {
     )
     const anchorIdx = anchorId ? items.findIndex((i) => i.id === anchorId) : -1
 
+    // The wearer's saved preferences (profiles table). Optional: ignored if missing.
+    const { data: profile } = await supabase
+      .from('profiles').select('style_focus,favorite_styles,city').maybeSingle()
+      .then((r) => r, () => ({ data: null }))
+    const prefs = profile ? [
+      profile.style_focus && profile.style_focus !== 'any' && `Wearer dresses in ${profile.style_focus}.`,
+      profile.favorite_styles?.length && `Wearer's favourite styles: ${profile.favorite_styles.join(', ')} (lean into these where the brief allows).`,
+      profile.city && `Wearer lives in ${profile.city}; keep the climate and local dress norms in mind.`,
+    ].filter(Boolean).join('\n') : ''
+
     const brief = [
       `Occasion: ${occasion || 'everyday'}`,
       `Weather: ${weather || 'mild'}`,
       vibe && `Desired vibe: ${vibe}`,
+      prefs,
       anchorIdx >= 0 && `Every outfit MUST include item ${anchorIdx} (${items[anchorIdx].name}).`,
-      `Create ${count} distinct outfit${count > 1 ? 's' : ''}.`,
+      `Create up to ${count} distinct outfit${count > 1 ? 's' : ''}. Return fewer if the wardrobe can't make that many genuinely different ones.`,
     ].filter(Boolean).join('\n')
 
     const result = await chatJSON<AIResult>({
@@ -92,10 +103,12 @@ Deno.serve(async (req) => {
             '- Respect the occasion\'s formality and the season/weather. Use real color theory (neutrals, complementary, tonal).',
             '- Make outfits genuinely different from each other; avoid reusing the same main piece unless the wardrobe is small.',
             '- Only reference item numbers that exist in the list.',
+            '- Keep all text very short. No styling tips.',
           ].join('\n'),
         },
         { role: 'user', content: `WARDROBE:\n${lines.join('\n')}\n\nBRIEF:\n${brief}` },
       ],
+      maxTokens: 150 + 110 * count, // short answers only
     })
 
     // Validate & map numbers back to real item ids.
@@ -108,10 +121,12 @@ Deno.serve(async (req) => {
         name: o.name,
         item_ids: picked.map((i) => i.id),
         why_it_works: o.why_it_works,
-        styling_tip: o.styling_tip,
         color_story: o.color_story,
       }
     }).filter((o) => o.item_ids.length >= 2)
+      // Drop repeats of the same combination.
+      .filter((o, i, all) => all.findIndex((x) => outfitKey(x.item_ids) === outfitKey(o.item_ids)) === i)
+      .slice(0, count)
 
     return json({ outfits, wardrobe_gap: result.wardrobe_gap })
   } catch (e) {
