@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CATEGORIES, FORMALITY, swatch } from '../lib/constants'
+import { CATEGORIES, FORMALITY, WEAR_TAGS, wearLabel, cleanTag, swatch } from '../lib/constants'
 import { isStudio } from '../hooks/useWardrobe'
 import ItemEditor from './ItemEditor'
 import CameraCapture from './CameraCapture'
@@ -19,7 +19,7 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
   // ── Select mode: pick many pieces, then make studio shots or delete them in one go ──
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState(() => new Set())
-  const exitSelect = () => { setSelecting(false); setSelected(new Set()) }
+  const exitSelect = () => { setSelecting(false); setSelected(new Set()); setTagPanel(false) }
   const toggleSelect = (id) => setSelected((s) => {
     const next = new Set(s)
     if (next.has(id)) next.delete(id); else next.add(id)
@@ -40,6 +40,7 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
     })
   }, [items])
   const [filter, setFilter] = useState('all')
+  const [wear, setWear] = useState(null) // 'wear for' tag filter
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(null)
   const [cameraOpen, setCameraOpen] = useState(false)
@@ -62,14 +63,22 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
     return c
   }, [items])
 
+  const wearCounts = useMemo(() => {
+    const c = {}
+    items.forEach((i) => i.wear_tags.forEach((t) => { c[t] = (c[t] || 0) + 1 }))
+    return c
+  }, [items])
+  const wearList = [...WEAR_TAGS.filter((t) => wearCounts[t]), ...Object.keys(wearCounts).filter((t) => !WEAR_TAGS.includes(t)).sort()]
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     return items.filter((i) => {
       if (filter !== 'all' && i.category !== filter) return false
+      if (wear && wearCounts[wear] && !i.wear_tags.includes(wear)) return false
       if (!q) return true
-      return [i.name, i.subcategory, i.pattern, i.material, ...i.colors, ...i.style_tags].join(' ').toLowerCase().includes(q)
+      return [i.name, i.brand, i.subcategory, i.pattern, i.material, ...i.colors, ...i.style_tags, ...i.wear_tags].join(' ').toLowerCase().includes(q)
     })
-  }, [items, filter, query])
+  }, [items, filter, wear, wearCounts, query])
 
   // Photos are processed by a shared background queue (useWardrobe), so they keep going
   // while you browse other pieces, open the editor or switch tabs.
@@ -88,6 +97,20 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
     const skipped = selectedItems.length - n
     if (skipped) toast({ type: 'info', message: `${n} queued · ${skipped} already ${skipped > 1 ? 'have' : 'has'} a studio shot` })
     exitSelect()
+  }
+
+  const [tagPanel, setTagPanel] = useState(false)
+  const [bulkBrand, setBulkBrand] = useState('')
+  const [bulkTag, setBulkTag] = useState('')
+  const tagOptions = [...new Set([...WEAR_TAGS, ...Object.keys(wearCounts)])]
+  async function applyBulk({ tag, brand }) {
+    const list = selectedItems
+    if (!list.length) return
+    try {
+      const { removed } = await wardrobe.tagItems(list, { tag, brand })
+      const n = list.length + (list.length > 1 ? ' pieces' : ' piece')
+      toast({ type: 'success', message: tag ? (removed ? `Removed “${wearLabel(tag)}” from ${n}` : `Tagged ${n} “${wearLabel(tag)}”`) : (brand ? `Brand set to ${brand} on ${n}` : `Brand cleared on ${n}`) })
+    } catch (e) { toast({ type: 'error', message: e.message }) }
   }
 
   function bulkDelete() {
@@ -142,6 +165,12 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
             {CATEGORIES.filter((c) => counts[c.id]).map((c) => (
               <button key={c.id} className={filter === c.id ? 'chip active' : 'chip'} onClick={() => setFilter(c.id)}>
                 {c.label} <span>{counts[c.id]}</span>
+              </button>
+            ))}
+            {wearList.length > 0 && <span className="chip-sep" aria-hidden="true" />}
+            {wearList.map((t) => (
+              <button key={t} className={wear === t ? 'chip wear active' : 'chip wear'} onClick={() => setWear(wear === t ? null : t)}>
+                {wearLabel(t)} <span>{wearCounts[t]}</span>
               </button>
             ))}
           </div>
@@ -204,6 +233,7 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
                 )}
               </div>
               <div className="card-body">
+                {item.brand && <p className="card-brand">{item.brand}</p>}
                 <p className="card-title">{item.name}</p>
                 <div className="row between">
                   <div className="swatches">
@@ -234,11 +264,32 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
             <span className="bulk-count">{selected.size ? `${selected.size} selected` : 'Tap pieces to select'}</span>
             <button className="link-btn" onClick={selectAll}>{allVisibleSelected ? 'Clear' : 'Select all'}</button>
           </div>
+          {tagPanel && (
+            <div className="bulk-tags">
+              <p className="eyebrow">Wear for · tap to add, tap again to remove</p>
+              <div className="chips">
+                {tagOptions.map((t) => {
+                  const all = selectedItems.length > 0 && selectedItems.every((i) => i.wear_tags.includes(t))
+                  return <button key={t} className={all ? 'chip active' : 'chip'} disabled={!selectedItems.length} onClick={() => applyBulk({ tag: t })}>{wearLabel(t)}</button>
+                })}
+                <form className="tag-add" onSubmit={(e) => { e.preventDefault(); const t = cleanTag(bulkTag); if (t) applyBulk({ tag: t }); setBulkTag('') }}>
+                  <input value={bulkTag} onChange={(e) => setBulkTag(e.target.value)} placeholder="+ Own tag" maxLength={24} aria-label="Add your own tag" />
+                </form>
+              </div>
+              <form className="bulk-brand" onSubmit={(e) => { e.preventDefault(); applyBulk({ brand: bulkBrand.trim() }) }}>
+                <input value={bulkBrand} onChange={(e) => setBulkBrand(e.target.value)} placeholder="Brand for all selected" maxLength={60} aria-label="Brand" />
+                <button className="btn" type="submit" disabled={!selectedItems.length}>Set brand</button>
+              </form>
+            </div>
+          )}
           <div className="bulk-actions">
             <button className="btn" disabled={!studioable.length} onClick={bulkStudio}
               title="Remove backgrounds and fix lighting; photos that are already clean are left as they are">
-              ✦ Studio shots{studioable.length ? ` (${studioable.length})` : ''}
+              ✦ Studio{studioable.length ? ` (${studioable.length})` : ''}
             </button>
+            {wardrobe.tagsReady !== false && (
+              <button className={tagPanel ? 'btn active-soft' : 'btn'} onClick={() => setTagPanel((v) => !v)}>Tag</button>
+            )}
             <button className="btn danger" disabled={!selected.size} onClick={bulkDelete}>Delete</button>
             <button className="btn primary" onClick={exitSelect}>Done</button>
           </div>

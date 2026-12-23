@@ -14,11 +14,36 @@ export const isStudio = (item) => !!item?.image_path?.endsWith(STUDIO_SUFFIX)
 const originalOf = (path) => (path.endsWith(STUDIO_SUFFIX) ? path.slice(0, -STUDIO_SUFFIX.length) + '.jpg' : null)
 const studioOf = (path) => path.replace(/(\.studio)?\.jpg$/, STUDIO_SUFFIX)
 
+// Brand + "wear for" tags live in two newer columns (supabase/brand_tags.sql). Until that SQL has run,
+// saving works as before and the new fields are simply left out.
+const EXTRA_FIELDS = ['brand', 'wear_tags']
+const isMissingColumn = (e) => !!e && (e.code === 'PGRST204' || e.code === '42703' || /(brand|wear_tags)/.test(e.message || ''))
+const withoutExtras = (patch) => Object.fromEntries(Object.entries(patch).filter(([k]) => !EXTRA_FIELDS.includes(k)))
+const normalize = (item) => (item ? { ...item, brand: item.brand ?? '', wear_tags: item.wear_tags ?? [] } : item)
+
 export function useWardrobe(userId) {
-  const [items, setItems] = useState([])
+  const [items, setItemsRaw] = useState([])
+  const setItems = useCallback((next) => setItemsRaw((prev) => {
+    const list = typeof next === 'function' ? next(prev) : next
+    return list.map(normalize)
+  }), [])
   const [urls, setUrls] = useState({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [tagsReady, setTagsReady] = useState(null) // null = not known yet, false = columns missing
+
+  /** Insert/update a row; if the brand/tag columns don't exist yet, retry without them. */
+  const writeItem = useCallback(async (run, patch) => {
+    let res = await run(patch)
+    if (res.error && isMissingColumn(res.error) && EXTRA_FIELDS.some((k) => k in patch)) {
+      setTagsReady(false)
+      const rest = withoutExtras(patch)
+      if (!Object.keys(rest).length) throw new Error('Brand and tags need a quick database update first (supabase/brand_tags.sql).')
+      res = await run(rest)
+    } else if (!res.error && EXTRA_FIELDS.some((k) => k in patch)) setTagsReady(true)
+    if (res.error) throw new Error(res.error.message)
+    return res.data
+  }, [])
 
   const sign = useCallback(async (paths) => {
     if (!paths.length) return
@@ -39,6 +64,7 @@ export function useWardrobe(userId) {
       if (cancelled) return
       if (error) setError(error.message)
       else {
+        if (data.length) setTagsReady('wear_tags' in data[0])
         setItems(data)
         await sign(data.map((i) => i.image_path))
       }
@@ -100,9 +126,9 @@ export function useWardrobe(userId) {
       if (!tags.is_clothing) throw new Error("That doesn't look like a clothing item. Try a clearer photo.")
 
       const { is_clothing: _ignored, ...fields } = tags
-      const { data, error } = await supabase.from('items')
-        .insert({ ...fields, image_path: path }).select().single()
-      if (error) throw new Error(error.message)
+      const data = await writeItem(
+        (row) => supabase.from('items').insert(row).select().single(),
+        { ...fields, brand: fields.brand ?? '', wear_tags: fields.wear_tags ?? [], image_path: path })
 
       setUrls((u) => ({ ...u, [path]: URL.createObjectURL(main.blob) }))
       setItems((prev) => [data, ...prev])
@@ -111,7 +137,7 @@ export function useWardrobe(userId) {
       await cleanup()
       throw e
     }
-  }, [userId])
+  }, [userId, writeItem, setItems])
 
   // ── Background job queue ──────────────────────────────────────────────
   // Lives here (not in a page) so photos keep processing while you switch tabs or edit other pieces.
@@ -290,11 +316,27 @@ export function useWardrobe(userId) {
   }, [sign])
 
   const updateItem = useCallback(async (id, patch) => {
-    const { data, error } = await supabase.from('items').update(patch).eq('id', id).select().single()
-    if (error) throw new Error(error.message)
+    const data = await writeItem((p) => supabase.from('items').update(p).eq('id', id).select().single(), patch)
     setItems((prev) => prev.map((i) => (i.id === id ? data : i)))
     return data
-  }, [])
+  }, [writeItem, setItems])
+
+  /**
+   * Bulk: add a "wear for" tag to every piece in the list, or remove it from all of them
+   * if they all have it already. Also sets the brand on all of them when one is given.
+   */
+  const tagItems = useCallback(async (list, { tag, brand } = {}) => {
+    const allHave = tag && list.every((i) => i.wear_tags.includes(tag))
+    const results = await Promise.allSettled(list.map((item) => {
+      const patch = {}
+      if (tag) patch.wear_tags = allHave ? item.wear_tags.filter((t) => t !== tag) : [...new Set([...item.wear_tags, tag])]
+      if (brand != null) patch.brand = brand
+      return updateItem(item.id, patch)
+    }))
+    const failed = results.filter((r) => r.status === 'rejected').length
+    if (failed) throw new Error(`${failed} piece${failed > 1 ? 's' : ''} couldn't be updated`)
+    return { removed: !!allHave }
+  }, [updateItem])
 
   const deleteItem = useCallback(async (item) => {
     const { error } = await supabase.from('items').delete().eq('id', item.id)
@@ -351,7 +393,7 @@ export function useWardrobe(userId) {
   const urlFor = useCallback((item) => (item ? urls[item.image_path] : undefined), [urls])
 
   return {
-    items, loading, error, addItem, updateItem, deleteItem, softDelete, softDeleteMany, makeStudio, revertStudio, urlFor,
+    items, loading, error, tagsReady, addItem, updateItem, tagItems, deleteItem, softDelete, softDeleteMany, makeStudio, revertStudio, urlFor,
     jobs, addPhotos, studioItems, cancelJob, retryJob, dismissJob: dropJob,
   }
 }

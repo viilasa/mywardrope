@@ -7,6 +7,7 @@ import { closetCapacity, outfitKey } from '../_shared/closet.ts'
 type Item = {
   id: string; name: string; category: string; subcategory: string; colors: string[]; pattern: string
   material: string; style_tags: string[]; seasons: string[]; formality: number; notes: string
+  wear_tags?: string[]
 }
 type AIOutfit = { name: string; item_numbers: number[]; why_it_works: string; color_story: string }
 type AIResult = { outfits: AIOutfit[]; wardrobe_gap: string }
@@ -52,7 +53,7 @@ Deno.serve(async (req) => {
 
     const { data, error } = await supabase
       .from('items')
-      .select('id,name,category,subcategory,colors,pattern,material,style_tags,seasons,formality,notes')
+      .select('*') // includes wear_tags once supabase/brand_tags.sql has run
     if (error) throw error
     const items = (data ?? []) as Item[]
 
@@ -65,7 +66,7 @@ Deno.serve(async (req) => {
     const lines = items.map((it, i) =>
       `${i}: ${it.name} | ${it.category}${it.subcategory ? '/' + it.subcategory : ''} | colors: ${it.colors.join(', ') || '?'}` +
       ` | ${it.pattern} | ${it.material || '?'} | style: ${it.style_tags.join(', ')} | seasons: ${it.seasons.join(', ')}` +
-      ` | formality ${it.formality}/5${it.notes ? ' | note: ' + it.notes : ''}`
+      ` | formality ${it.formality}/5${it.wear_tags?.length ? ' | worn for: ' + it.wear_tags.join(', ') : ''}${it.notes ? ' | note: ' + it.notes : ''}`
     )
     const anchorIdx = anchorId ? items.findIndex((i) => i.id === anchorId) : -1
 
@@ -100,6 +101,7 @@ Deno.serve(async (req) => {
             '- Each outfit is complete: (one top + one bottom) OR one dress/one-piece. Add shoes whenever the wardrobe has any.',
             '- Add outerwear when the weather is cool, cold or rainy. Bags/accessories are optional (max 2 accessories).',
             '- Never use two items from the same category, except accessories.',
+            '- "worn for" shows where the owner wears a piece: for work looks prefer work pieces, never put home-only pieces in looks for going out.',
             '- Respect the occasion\'s formality and the season/weather. Use real color theory (neutrals, complementary, tonal).',
             '- Make outfits genuinely different from each other; avoid reusing the same main piece unless the wardrobe is small.',
             '- Only reference item numbers that exist in the list.',

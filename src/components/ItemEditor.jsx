@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CATEGORIES, SEASONS, FORMALITY } from '../lib/constants'
+import { CATEGORIES, SEASONS, FORMALITY, WEAR_TAGS, wearLabel, cleanTag } from '../lib/constants'
 import { isStudio } from '../hooks/useWardrobe'
 import { useToast } from './Toaster'
 
@@ -10,7 +10,10 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
     name: item.name, category: item.category, subcategory: item.subcategory, pattern: item.pattern,
     material: item.material, colors: item.colors.join(', '), style_tags: item.style_tags.join(', '),
     seasons: item.seasons, formality: item.formality, notes: item.notes,
+    brand: item.brand ?? '', wear_tags: item.wear_tags ?? [],
   }))
+  const [newTag, setNewTag] = useState('')
+  const tagsReady = wardrobe.tagsReady !== false
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const { toast } = useToast()
@@ -55,8 +58,9 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
   async function save() {
     setBusy(true); setErr(null)
     try {
+      const { brand, wear_tags, ...rest } = form
       await wardrobe.updateItem(item.id, {
-        ...form, colors: toList(form.colors), style_tags: toList(form.style_tags), formality: Number(form.formality),
+        ...rest, ...(tagsReady ? { brand: brand.trim(), wear_tags } : {}), colors: toList(form.colors), style_tags: toList(form.style_tags), formality: Number(form.formality),
       })
       toast({ type: 'success', message: 'Changes saved' })
       onClose()
@@ -75,6 +79,17 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
       onExpire: () => pending.commit().catch((e) => toast({ type: 'error', message: `Couldn't delete: ${e.message}` })),
     })
   }
+
+  const toggleWear = (t) => setForm((f) => ({
+    ...f, wear_tags: f.wear_tags.includes(t) ? f.wear_tags.filter((x) => x !== t) : [...f.wear_tags, t],
+  }))
+  function addCustomTag(e) {
+    e?.preventDefault()
+    const t = cleanTag(newTag)
+    if (t && !form.wear_tags.includes(t)) setForm((f) => ({ ...f, wear_tags: [...f.wear_tags, t] }))
+    setNewTag('')
+  }
+  const wearOptions = [...new Set([...WEAR_TAGS, ...form.wear_tags])]
 
   const toggleSeason = (s) => setForm((f) => ({
     ...f, seasons: f.seasons.includes(s) ? f.seasons.filter((x) => x !== s) : [...f.seasons, s],
@@ -112,6 +127,25 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
             <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
           </div>
           <input className="title-input" value={form.name} onChange={set('name')} />
+
+          {tagsReady && (
+            <>
+              <label className="field"><span>Brand</span>
+                <input value={form.brand} onChange={set('brand')} placeholder="e.g. Zara, Uniqlo, Levi's" maxLength={60} />
+              </label>
+              <div className="field"><span>Wear for</span>
+                <div className="chips">
+                  {wearOptions.map((t) => (
+                    <button key={t} type="button" className={form.wear_tags.includes(t) ? 'chip active' : 'chip'} onClick={() => toggleWear(t)}>{wearLabel(t)}</button>
+                  ))}
+                  <form className="tag-add" onSubmit={addCustomTag}>
+                    <input value={newTag} onChange={(e) => setNewTag(e.target.value)} placeholder="+ Own tag" maxLength={24} aria-label="Add your own tag" />
+                    {newTag.trim() && <button type="submit" className="chip active">Add</button>}
+                  </form>
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="two-col">
             <label className="field"><span>Category</span>

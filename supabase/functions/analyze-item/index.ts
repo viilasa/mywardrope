@@ -4,11 +4,12 @@ import { chatJSON } from '../_shared/openai.ts'
 
 const CATEGORIES = ['top', 'bottom', 'dress', 'outerwear', 'shoes', 'bag', 'accessory']
 const SEASONS = ['spring', 'summer', 'autumn', 'winter']
+const WEAR = ['work', 'home', 'outside', 'party', 'gym', 'travel']
 
 const schema = {
   type: 'object',
   additionalProperties: false,
-  required: ['is_clothing', 'name', 'category', 'subcategory', 'colors', 'pattern', 'material', 'style_tags', 'seasons', 'formality'],
+  required: ['is_clothing', 'name', 'category', 'subcategory', 'colors', 'pattern', 'material', 'style_tags', 'seasons', 'formality', 'brand', 'wear_tags'],
   properties: {
     is_clothing: { type: 'boolean', description: 'false if the photo does not show a wearable item' },
     name: { type: 'string', description: 'Short descriptive name, e.g. "Cream cable-knit sweater"' },
@@ -20,6 +21,8 @@ const schema = {
     style_tags: { type: 'array', items: { type: 'string' }, description: '2-4 tags: casual, minimal, streetwear, classic, sporty, boho, smart-casual, formal, edgy...' },
     seasons: { type: 'array', items: { type: 'string', enum: SEASONS } },
     formality: { type: 'integer', description: '1 = loungewear/gym, 2 = casual, 3 = smart casual, 4 = business, 5 = black tie' },
+    brand: { type: 'string', description: 'Brand ONLY if a logo or label is clearly readable in the photo, otherwise empty string. Never guess.' },
+    wear_tags: { type: 'array', items: { type: 'string', enum: WEAR }, description: '1-3 places this is typically worn: work (office/business), home (lounge/sleep/indoors), outside (errands, going out, everyday out), party, gym, travel' },
   },
 }
 
@@ -55,6 +58,8 @@ Deno.serve(async (req) => {
 
     const f = Math.round(Number(result.formality))
     result.formality = Number.isFinite(f) ? Math.min(5, Math.max(1, f)) : 3
+    result.brand = typeof result.brand === 'string' ? result.brand.trim().slice(0, 60) : ''
+    result.wear_tags = Array.isArray(result.wear_tags) ? [...new Set(result.wear_tags.filter((t) => WEAR.includes(t as string)))].slice(0, 3) : []
     return json(result)
   } catch (e) {
     console.error(e)

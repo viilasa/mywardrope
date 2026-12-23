@@ -8,6 +8,10 @@ export const CATEGORIES = [
   { id: 'accessory', label: 'Accessories' },
 ]
 export const SEASONS = ['spring', 'summer', 'autumn', 'winter']
+// Where a piece gets worn. Stored lowercase in items.wear_tags; people can add their own too.
+export const WEAR_TAGS = ['work', 'home', 'outside', 'party', 'gym', 'travel']
+export const wearLabel = (t = '') => t.charAt(0).toUpperCase() + t.slice(1)
+export const cleanTag = (t = '') => t.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 24)
 export const FORMALITY = ['', 'Lounge', 'Casual', 'Smart casual', 'Business', 'Black tie']
 export const OCCASIONS = ['Everyday', 'Work', 'Date night', 'Brunch', 'Party', 'Travel', 'Wedding guest', 'Gym']
 export const WEATHER = ['Hot', 'Warm', 'Mild', 'Cool', 'Cold', 'Rainy']
