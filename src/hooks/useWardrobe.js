@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { retitle } from '../lib/retitle'
 import { supabase, BUCKET } from '../lib/supabase'
 import { prepareImage } from '../lib/image'
 import { analyzeItem } from '../lib/ai'
@@ -330,7 +331,7 @@ export function useWardrobe(userId) {
     const results = await Promise.allSettled(list.map((item) => {
       const patch = {}
       if (tag) patch.wear_tags = allHave ? item.wear_tags.filter((t) => t !== tag) : [...new Set([...item.wear_tags, tag])]
-      if (brand != null) patch.brand = brand
+      if (brand != null && brand !== item.brand) { patch.brand = brand; patch.name = retitle(item.name, item, { ...item, brand }) }
       return updateItem(item.id, patch)
     }))
     const failed = results.filter((r) => r.status === 'rejected').length

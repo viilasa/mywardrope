@@ -639,3 +639,5 @@ select { -webkit-appearance: none; appearance: none; background-image: url("data
 .verdict-text { margin: 6px 0 0; font-family: var(--serif); font-size: 19px; line-height: 1.45; }
 .verdict.full .verdict-text { font-size: 22px; }
 .verdict-fix { margin: 14px 0 0; }
+
+.title-hint { margin: -12px 0 16px; }

@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { CATEGORIES, SEASONS, FORMALITY, WEAR_TAGS, wearLabel, cleanTag } from '../lib/constants'
 import { isStudio } from '../hooks/useWardrobe'
 import { useToast } from './Toaster'
+import { retitle } from '../lib/retitle'
 
 const toList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean)
+// Details that show up in a title: changing one updates the title to match.
+const TITLE_FIELDS = new Set(['brand', 'colors', 'pattern', 'material', 'subcategory', 'category'])
 
 export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
   const [form, setForm] = useState(() => ({
@@ -12,6 +15,10 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
     seasons: item.seasons, formality: item.formality, notes: item.notes,
     brand: item.brand ?? '', wear_tags: item.wear_tags ?? [],
   }))
+  // The title and details it was last written for. Every edit re-derives the title from here,
+  // so typing a colour letter by letter never mangles it; editing the title by hand moves the base.
+  const titleBase = useRef(null)
+  if (!titleBase.current) titleBase.current = { name: item.name, form }
   const [newTag, setNewTag] = useState('')
   const tagsReady = wardrobe.tagsReady !== false
   const [busy, setBusy] = useState(false)
@@ -47,7 +54,15 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
       toast({ type: 'success', message: 'Original photo restored' })
     } catch (e) { setErr(e.message) } finally { setStudioBusy(null) }
   }
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const set = (k) => (e) => {
+    const value = e.target.value
+    setForm((f) => {
+      const next = { ...f, [k]: value }
+      if (k === 'name') titleBase.current = { name: value, form: next }
+      else if (TITLE_FIELDS.has(k)) next.name = retitle(titleBase.current.name, titleBase.current.form, next)
+      return next
+    })
+  }
 
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
@@ -126,7 +141,8 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
             <p className="eyebrow">AI-tagged · edit anything</p>
             <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
           </div>
-          <input className="title-input" value={form.name} onChange={set('name')} />
+          <input className="title-input" value={form.name} onChange={set('name')} aria-label="Title" />
+          <p className="tiny-text muted title-hint">Updates as you change brand, colour, pattern, material or type</p>
 
           {tagsReady && (
             <>
