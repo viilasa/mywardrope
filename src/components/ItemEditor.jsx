@@ -16,6 +16,7 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
   const { toast } = useToast()
   const [studioBusy, setStudioBusy] = useState(null) // null | label
   const studioCtrl = useRef(null)
+  const bulkBusy = wardrobe.jobs.some((j) => j.itemId === item.id) // a bulk studio shot is already on it
 
   async function studio() {
     const ctrl = new AbortController()
@@ -26,6 +27,7 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
       toast({ type: 'success', message: 'Studio shot ready' })
     } catch (e) {
       if (e.name === 'Cancelled' || e.name === 'AbortError') return
+      if (e.name === 'AlreadyClean') return toast({ type: 'info', message: 'This photo is already clean, so nothing was changed' })
       setErr(e.name === 'StudioSkip' || /cut out|separate/i.test(e.message) ? `${e.message}. Try a photo with a plainer background.` : e.message)
     } finally {
       if (studioCtrl.current === ctrl) { studioCtrl.current = null; setStudioBusy(null) }
@@ -98,7 +100,9 @@ export default function ItemEditor({ item, wardrobe, onClose, onStyle }) {
             {isStudio(item) ? (
               <button className="btn tiny" onClick={revert} disabled={!!studioBusy || busy}>↺ Use original photo</button>
             ) : (
-              <button className="btn tiny" onClick={studio} disabled={!!studioBusy || busy}>✦ Make studio shot</button>
+              <button className="btn tiny" onClick={studio} disabled={!!studioBusy || busy || bulkBusy}>
+                {bulkBusy ? 'Studio shot in progress…' : '✦ Make studio shot'}
+              </button>
             )}
           </div>
         </div>

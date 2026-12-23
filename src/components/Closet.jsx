@@ -1,10 +1,44 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORIES, FORMALITY, swatch } from '../lib/constants'
+import { isStudio } from '../hooks/useWardrobe'
 import ItemEditor from './ItemEditor'
 import CameraCapture from './CameraCapture'
+import { useToast } from './Toaster'
+
+const XIcon = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+)
 
 export default function Closet({ wardrobe, onStyle, profileState }) {
-  const { items, loading, error, jobs: pending, addPhotos, cancelJob, retryJob, dismissJob } = wardrobe
+  const { items, loading, error, jobs, addPhotos, cancelJob, retryJob, dismissJob } = wardrobe
+  const { toast } = useToast()
+  // New photos show as their own cards; studio shots for existing pieces show on that piece's card.
+  const pending = jobs.filter((j) => j.kind !== 'studio')
+  const itemJobs = useMemo(() => new Map(jobs.filter((j) => j.itemId).map((j) => [j.itemId, j])), [jobs])
+
+  // ── Select mode: pick many pieces, then make studio shots or delete them in one go ──
+  const [selecting, setSelecting] = useState(false)
+  const [selected, setSelected] = useState(() => new Set())
+  const exitSelect = () => { setSelecting(false); setSelected(new Set()) }
+  const toggleSelect = (id) => setSelected((s) => {
+    const next = new Set(s)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
+  useEffect(() => {
+    if (!selecting) return
+    const onKey = (e) => e.key === 'Escape' && exitSelect()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selecting])
+  // Forget selections of pieces that were deleted meanwhile.
+  useEffect(() => {
+    setSelected((s) => {
+      const ids = new Set(items.map((i) => i.id))
+      const next = new Set([...s].filter((id) => ids.has(id)))
+      return next.size === s.size ? s : next
+    })
+  }, [items])
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(null)
@@ -44,7 +78,32 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
     addPhotos(files, { studio })
   }
 
-  const working = pending.filter((j) => j.status !== 'error').length
+  const selectedItems = items.filter((i) => selected.has(i.id))
+  const studioable = selectedItems.filter((i) => !isStudio(i) && !itemJobs.has(i.id))
+  const allVisibleSelected = visible.length > 0 && visible.every((i) => selected.has(i.id))
+  const selectAll = () => setSelected(allVisibleSelected ? new Set() : new Set(visible.map((i) => i.id)))
+
+  function bulkStudio() {
+    const n = wardrobe.studioItems(studioable)
+    const skipped = selectedItems.length - n
+    if (skipped) toast({ type: 'info', message: `${n} queued · ${skipped} already ${skipped > 1 ? 'have' : 'has'} a studio shot` })
+    exitSelect()
+  }
+
+  function bulkDelete() {
+    const list = selectedItems
+    if (!list.length) return
+    const pendingDelete = wardrobe.softDeleteMany(list)
+    exitSelect()
+    toast({
+      type: 'delete',
+      message: list.length === 1 ? `Deleted “${list[0].name}”` : `Deleted ${list.length} pieces`,
+      action: { label: 'Undo', onClick: pendingDelete.undo },
+      onExpire: () => pendingDelete.commit().catch((e) => toast({ type: 'error', message: e.message })),
+    })
+  }
+
+  const working = jobs.filter((j) => j.status !== 'error').length
   const openNativeCamera = () => { setCameraOpen(false); cameraRef.current?.click() }
   const openLibrary = () => { setCameraOpen(false); uploadRef.current?.click() }
 
@@ -86,7 +145,12 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
               </button>
             ))}
           </div>
-          <input className="search" placeholder="Search color, fabric, style…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="toolbar-right">
+            <input className="search" placeholder="Search color, fabric, style…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <button className={selecting ? 'btn select-btn active' : 'btn select-btn'} onClick={() => (selecting ? exitSelect() : setSelecting(true))}>
+              {selecting ? 'Done' : 'Select'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -103,7 +167,7 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
                 <img src={job.preview} alt="" />
                 {job.status !== 'error' && (
                   <button className="job-cancel" onClick={() => cancelJob(job.id)} aria-label="Cancel this photo" title="Cancel">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    <XIcon />
                   </button>
                 )}
               </div>
@@ -124,10 +188,20 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
               </div>
             </div>
           ))}
-          {visible.map((item) => (
-            <button key={item.id} className="card" onClick={() => setEditing(item.id)}>
+          {visible.map((item) => {
+            const job = itemJobs.get(item.id)
+            const isSel = selected.has(item.id)
+            return (
+            <div key={item.id} className={`card-wrap${isSel ? ' selected' : ''}${selecting ? ' selecting' : ''}`}>
+            <button className="card" onClick={() => (selecting ? toggleSelect(item.id) : setEditing(item.id))}
+              aria-pressed={selecting ? isSel : undefined}>
               <div className="card-img">
                 {wardrobe.urlFor(item) ? <img src={wardrobe.urlFor(item)} alt={item.name} loading="lazy" /> : <div className="img-ph" />}
+                {job && (
+                  <div className={`card-busy ${job.status}`}>
+                    <span>{job.status === 'queued' ? 'Waiting…' : <><span className="dot-pulse" /> {stageLabel(job)}</>}</span>
+                  </div>
+                )}
               </div>
               <div className="card-body">
                 <p className="card-title">{item.name}</p>
@@ -141,15 +215,40 @@ export default function Closet({ wardrobe, onStyle, profileState }) {
                 </div>
               </div>
             </button>
-          ))}
+            {job && !selecting && (
+              <button className="job-cancel" onClick={() => cancelJob(job.id)} aria-label={`Cancel studio shot for ${item.name}`} title="Cancel">
+                <XIcon />
+              </button>
+            )}
+            {selecting && <span className="select-check" aria-hidden="true">{isSel ? '✓' : ''}</span>}
+            </div>
+            )
+          })}
         </div>
       )}
       {items.length > 0 && visible.length === 0 && pending.length === 0 && <p className="muted center">Nothing matches that filter.</p>}
 
-      <button className="fab" onClick={() => setCameraOpen(true)} aria-label="Take photo">
-        <CameraIcon size={26} />
-        {working > 0 && <span className="fab-badge">{working}</span>}
-      </button>
+      {selecting ? (
+        <div className="bulk-bar" role="toolbar" aria-label="Bulk edit">
+          <div className="bulk-top">
+            <span className="bulk-count">{selected.size ? `${selected.size} selected` : 'Tap pieces to select'}</span>
+            <button className="link-btn" onClick={selectAll}>{allVisibleSelected ? 'Clear' : 'Select all'}</button>
+          </div>
+          <div className="bulk-actions">
+            <button className="btn" disabled={!studioable.length} onClick={bulkStudio}
+              title="Remove backgrounds and fix lighting; photos that are already clean are left as they are">
+              ✦ Studio shots{studioable.length ? ` (${studioable.length})` : ''}
+            </button>
+            <button className="btn danger" disabled={!selected.size} onClick={bulkDelete}>Delete</button>
+            <button className="btn primary" onClick={exitSelect}>Done</button>
+          </div>
+        </div>
+      ) : (
+        <button className="fab" onClick={() => setCameraOpen(true)} aria-label="Take photo">
+          <CameraIcon size={26} />
+          {working > 0 && <span className="fab-badge">{working}</span>}
+        </button>
+      )}
 
       {cameraOpen && (
         <CameraCapture
@@ -174,7 +273,9 @@ function stageLabel(job) {
     case 'download': return `Getting studio tools ready… ${Math.round((job.progress || 0) * 100)}%`
     case 'studio': return 'Removing background…'
     case 'studio-skipped':
-    case 'upload': return job.note ? 'Kept the original photo' : 'Saving…'
+    case 'upload':
+      if (job.note === 'clean') return 'Already clean, kept as is'
+      return job.note ? 'Kept the original photo' : 'Saving…'
     case 'ai': return 'Tagging with AI…'
     default: return 'Preparing…'
   }

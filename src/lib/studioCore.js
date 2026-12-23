@@ -11,6 +11,72 @@ const OUT_H = 1500
 const WORK_MAX = 1280 // processing resolution (keeps phones fast)
 
 export class StudioSkip extends Error { name = 'StudioSkip' }
+/** The photo is already a clean product shot: nothing to remove, nothing to fix. */
+export class AlreadyClean extends StudioSkip { name = 'AlreadyClean' }
+
+/** Fraction of the outer ring of pixels (5% of the short side) that are transparent. */
+function borderStats(data, w, h, visit) {
+  const ring = Math.max(2, Math.round(Math.min(w, h) * 0.05))
+  let n = 0, transparent = 0
+  for (let y = 0; y < h; y++) {
+    const edgeRow = y < ring || y >= h - ring
+    for (let x = 0; x < w; x++) {
+      if (!edgeRow && x >= ring && x < w - ring) { x = w - ring - 1; continue }
+      const o = (y * w + x) * 4
+      n++
+      if (data[o + 3] < 16) transparent++
+      else visit?.(data[o], data[o + 1], data[o + 2])
+    }
+  }
+  return { n, transparent, ring }
+}
+
+/**
+ * Quick look (on a ~200px copy, a few milliseconds) at whether a photo needs the studio treatment at all.
+ *   'clean'   already a product shot: plain, light, evenly lit, neutral background around a visible piece
+ *   'cutout'  background already removed (transparent PNG): only needs placing on the backdrop
+ *   'process' everything else
+ */
+export async function assessPhoto(file) {
+  let bmp
+  try { bmp = await toBitmap(file) } catch { return 'process' }
+  const s = Math.min(1, 200 / Math.max(bmp.width, bmp.height))
+  const w = Math.max(16, Math.round(bmp.width * s)), h = Math.max(16, Math.round(bmp.height * s))
+  const c = canvas(w, h)
+  const ctx = c.getContext('2d', { willReadFrequently: true })
+  ctx.drawImage(bmp, 0, 0, w, h)
+  bmp.close?.()
+  const d = ctx.getImageData(0, 0, w, h).data
+
+  const ls = []
+  let sumL = 0, sumC = 0
+  const { n, transparent, ring } = borderStats(d, w, h, (r, g, b) => {
+    const l = lum(r, g, b)
+    ls.push(l); sumL += l; sumC += Math.max(r, g, b) - Math.min(r, g, b)
+  })
+  if (transparent / n > 0.6) return 'cutout'
+  if (ls.length < n * 0.9) return 'process'
+
+  const mean = sumL / ls.length
+  const chroma = sumC / ls.length
+  let varSum = 0, near = 0
+  for (const l of ls) { varSum += (l - mean) ** 2; if (Math.abs(l - mean) <= 16) near++ }
+  const std = Math.sqrt(varSum / ls.length)
+  const plainLight = mean >= 215 && std <= 9 && chroma <= 12 && near / ls.length >= 0.93
+  if (!plainLight) return 'process'
+
+  // There has to be a piece standing out from that background (not a blank or washed-out photo).
+  let stand = 0, inner = 0
+  for (let y = ring; y < h - ring; y++) {
+    for (let x = ring; x < w - ring; x++) {
+      const o = (y * w + x) * 4
+      inner++
+      const r = d[o], g = d[o + 1], b = d[o + 2]
+      if (Math.abs(lum(r, g, b) - mean) > 28 || Math.max(r, g, b) - Math.min(r, g, b) > 30) stand++
+    }
+  }
+  return stand / Math.max(inner, 1) >= 0.04 ? 'clean' : 'process'
+}
 
 let libPromise = null
 const loadLib = () => (libPromise ??= import('@imgly/background-removal'))
@@ -124,16 +190,23 @@ export async function studioShotCore(file, { onProgress, backdrop = 'white', sma
   wctx.drawImage(bmp, 0, 0, w, h)
   bmp.close?.()
   const orig = wctx.getImageData(0, 0, w, h)
-  const workBlob = await toBlob(work, 'image/png')
-
-  // 1. Background removal.
-  const lib = await loadLib()
-  const cutBlob = await lib.removeBackground(workBlob, bgConfig(onProgress, small))
-  const cutBmp = await toBitmap(cutBlob)
   const cut = canvas(w, h)
   const cctx = cut.getContext('2d', { willReadFrequently: true })
-  cctx.drawImage(cutBmp, 0, 0, w, h)
-  cutBmp.close?.()
+
+  // 1. Background removal, unless the photo is already a cutout (transparent background):
+  //    then its own transparency is the mask and its colours are left exactly as they are.
+  const { n: ringN, transparent } = borderStats(orig.data, w, h)
+  const preCut = transparent / ringN > 0.6
+  if (preCut) {
+    cctx.putImageData(orig, 0, 0)
+  } else {
+    const workBlob = await toBlob(work, 'image/png')
+    const lib = await loadLib()
+    const cutBlob = await lib.removeBackground(workBlob, bgConfig(onProgress, small))
+    const cutBmp = await toBitmap(cutBlob)
+    cctx.drawImage(cutBmp, 0, 0, w, h)
+    cutBmp.close?.()
+  }
   const cutData = cctx.getImageData(0, 0, w, h)
   const px = cutData.data
 
@@ -157,8 +230,9 @@ export async function studioShotCore(file, { onProgress, backdrop = 'white', sma
   if (frac > 0.97) throw new StudioSkip('Could not separate the piece from the background')
 
   // 2. Lighting correction on the garment pixels; slightly firm up soft edges to avoid halos.
+  //    (Skipped for ready-made cutouts: they have no background to judge the light by and are usually edited already.)
   const [lr, lg, lb] = lightingLUT(orig.data, alpha)
-  for (let i = 0; i < alpha.length; i++) {
+  for (let i = 0; !preCut && i < alpha.length; i++) {
     const o = i * 4
     const a = alpha[i]
     if (a === 0) continue

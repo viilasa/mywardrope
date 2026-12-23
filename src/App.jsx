@@ -110,7 +110,7 @@ function ProcessingPill({ jobs, onOpen, onCancel }) {
   if (!active.length && !failed) return null
   const current = active.find((j) => j.status === 'working')
   const label = active.length
-    ? `Saving ${active.length} photo${active.length > 1 ? 's' : ''}${current?.stage === 'download' ? ` · ${Math.round((current.progress || 0) * 100)}%` : current?.stage === 'studio' ? ' · removing background' : ''}`
+    ? `Working on ${active.length} photo${active.length > 1 ? 's' : ''}${current?.stage === 'download' ? ` · ${Math.round((current.progress || 0) * 100)}%` : current?.stage === 'studio' ? ' · removing background' : ''}`
     : `${failed} photo${failed > 1 ? 's' : ''} need attention`
   return (
     <div className="processing-pill" role="status">
@@ -118,8 +118,8 @@ function ProcessingPill({ jobs, onOpen, onCancel }) {
       {active.length > 0 && (
         <button className="cancel-all" onClick={async () => {
           const ok = await confirm({
-            title: `Stop saving ${active.length} photo${active.length > 1 ? 's' : ''}?`,
-            message: "They won't be added to your closet.",
+            title: `Stop ${active.length} photo${active.length > 1 ? 's' : ''}?`,
+            message: "Unfinished photos won't be saved. Pieces already in your closet stay as they are.",
             confirmLabel: 'Stop', cancelLabel: 'Keep going', danger: true,
           })
           if (ok) active.forEach((j) => onCancel(j.id))

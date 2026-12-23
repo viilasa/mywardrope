@@ -1,59 +1,75 @@
-// Main-thread side of the studio pipeline: hands photos to a background worker and lets callers cancel.
-import { StudioSkip } from './studioCore'
+// Main-thread side of the studio pipeline: checks whether a photo needs work at all, then hands it to a
+// small pool of background workers (so several photos can be processed at once) and lets callers cancel.
+import { StudioSkip, AlreadyClean, assessPhoto } from './studioCore'
 
-export { StudioSkip }
+export { StudioSkip, AlreadyClean }
 
 export class Cancelled extends Error { name = 'Cancelled' }
 
-const small = () => window.matchMedia?.('(pointer: coarse)').matches
+const small = () => !!window.matchMedia?.('(pointer: coarse)').matches
 
-let worker = null
+// Background removal is heavy (each worker holds its own copy of the model), so phones and smaller
+// computers use one worker; computers with plenty of cores run two photos side by side.
+const poolSize = () => (small() || (navigator.hardwareConcurrency || 4) < 8 ? 1 : 2)
+
 let workerBroken = false
-const waiting = new Map() // id → { resolve, reject, onProgress, blob, options }
+const slots = [] // { worker, job } (job is the photo it is working on, or null when idle)
+const queue = [] // jobs waiting for a free worker
+// job: { id, blob, options, onProgress, resolve, reject, toMainThread }
 
-function getWorker() {
-  if (worker || workerBroken) return worker
-  try {
-    worker = new Worker(new URL('./studio.worker.js', import.meta.url), { type: 'module' })
-  } catch {
-    workerBroken = true
-    return null
-  }
-  worker.onmessage = ({ data }) => {
-    const job = waiting.get(data.id)
-    if (!job) return
+function makeWorker(slot) {
+  const w = new Worker(new URL('./studio.worker.js', import.meta.url), { type: 'module' })
+  w.onmessage = ({ data }) => {
+    const job = slot.job
+    if (!job || data.id !== job.id) return
     if (data.type === 'progress') return job.onProgress?.(data.p)
-    waiting.delete(data.id)
+    slot.job = null
     if (data.type === 'done') job.resolve(data.blob)
     else job.reject(data.name === 'StudioSkip' ? new StudioSkip(data.message) : new Error(data.message))
+    pump()
   }
-  worker.onerror = (e) => {
-    // The worker script itself failed to load (very old browser): fall back to the main thread.
+  w.onerror = (e) => {
+    // The worker script itself failed (very old browser): run everything on the main thread instead.
     e.preventDefault?.()
     workerBroken = true
-    resetWorker(new Error('worker-unavailable'))
+    const job = slot.job
+    slot.job = null
+    w.terminate()
+    slot.worker = null
+    job?.toMainThread()
+    queue.splice(0).forEach((j) => j.toMainThread())
   }
-  return worker
+  return w
 }
 
-function resetWorker(reason) {
-  worker?.terminate()
-  worker = null
-  for (const [, job] of waiting) job.reject(reason)
-  waiting.clear()
+function pump() {
+  while (queue.length) {
+    let slot = slots.find((s) => !s.job)
+    if (!slot && slots.length < poolSize()) { slot = { worker: null, job: null }; slots.push(slot) }
+    if (!slot) return
+    if (!slot.worker) {
+      try { slot.worker = makeWorker(slot) } catch {
+        workerBroken = true
+        queue.splice(0).forEach((j) => j.toMainThread())
+        return
+      }
+    }
+    const job = queue.shift()
+    slot.job = job
+    slot.worker.postMessage({ id: job.id, blob: job.blob, options: job.options })
+  }
 }
 
-/** Stop one job: kill the worker, then restart any other jobs that were sharing it. */
+/** Stop one job. A running one can't be interrupted from outside, so its worker is replaced. */
 function cancelJob(id) {
-  waiting.delete(id)
-  worker?.terminate()
-  worker = null
-  if (!waiting.size) return
-  const w = getWorker()
-  for (const [otherId, job] of waiting) {
-    if (w) w.postMessage({ id: otherId, blob: job.blob, options: job.options })
-    else job.reject(new Error('worker-unavailable'))
-  }
+  const qi = queue.findIndex((j) => j.id === id)
+  if (qi >= 0) { queue.splice(qi, 1); return }
+  const slot = slots.find((s) => s.job?.id === id)
+  if (!slot) return
+  slot.worker?.terminate()
+  slot.worker = null // a fresh one starts for the next job (the model is cached, so that's quick)
+  slot.job = null
+  pump()
 }
 
 async function onMainThread(file, opts) {
@@ -63,29 +79,30 @@ async function onMainThread(file, opts) {
 
 /**
  * Photo (File/Blob) → studio product shot (JPEG Blob).
- * Pass an AbortSignal to cancel: a running job is stopped immediately.
+ * Throws AlreadyClean if the photo is already a clean product shot (keep it as it is),
+ * StudioSkip if no garment could be cut out, Cancelled if the signal aborts.
  */
-export function studioShot(file, { onProgress, signal, backdrop } = {}) {
-  if (signal?.aborted) return Promise.reject(new Cancelled('Cancelled'))
+export async function studioShot(file, { onProgress, signal, backdrop } = {}) {
+  if (signal?.aborted) throw new Cancelled('Cancelled')
+  if ((await assessPhoto(file)) === 'clean') throw new AlreadyClean('Already a clean product photo')
+  if (signal?.aborted) throw new Cancelled('Cancelled')
+
   const options = { backdrop, small: small() }
-  const w = getWorker()
-  if (!w) return onMainThread(file, { ...options, onProgress })
+  if (workerBroken || typeof Worker === 'undefined') return onMainThread(file, { ...options, onProgress })
 
   const id = crypto.randomUUID()
   return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      // Inference can't be interrupted from outside, so stop the worker. The next job starts a fresh one
-      // (the model is cached, so that only takes a moment).
-      cancelJob(id)
-      reject(new Cancelled('Cancelled'))
-    }
+    const onAbort = () => { cancelJob(id); finish(); reject(new Cancelled('Cancelled')) }
+    const finish = () => signal?.removeEventListener('abort', onAbort)
     signal?.addEventListener('abort', onAbort, { once: true })
-    const done = (fn) => (v) => { signal?.removeEventListener('abort', onAbort); fn(v) }
-    waiting.set(id, {
-      onProgress, blob: file, options,
-      resolve: done(resolve),
-      reject: done((e) => (e?.message === 'worker-unavailable' ? onMainThread(file, { ...options, onProgress }).then(resolve, reject) : reject(e))),
+    queue.push({
+      id, blob: file, options, onProgress,
+      resolve: (v) => { finish(); resolve(v) },
+      reject: (e) => { finish(); reject(e) },
+      toMainThread: () => onMainThread(file, { ...options, onProgress }).then(
+        (v) => { finish(); resolve(v) },
+        (e) => { finish(); reject(e) }),
     })
-    w.postMessage({ id, blob: file, options })
+    pump()
   })
 }

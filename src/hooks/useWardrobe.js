@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase, BUCKET } from '../lib/supabase'
 import { prepareImage } from '../lib/image'
 import { analyzeItem } from '../lib/ai'
-import { studioShot, StudioSkip, Cancelled } from '../lib/studio'
+import { studioShot, AlreadyClean, Cancelled } from '../lib/studio'
 import { useToast } from '../components/Toaster'
 
 const SIGN_SECONDS = 60 * 60 * 6
@@ -52,7 +52,10 @@ export function useWardrobe(userId) {
     if (up.error) throw new Error(`Upload failed: ${up.error.message}`)
   }
 
-  /** Try the studio treatment; returns null (keep the plain photo) if no garment could be cut out. */
+  /**
+   * Try the studio treatment; returns null (keep the plain photo) if the photo is already clean
+   * (reported as note 'clean') or no garment could be cut out (note 'nocut').
+   */
   const tryStudio = async (file, onStage, signal) => {
     try {
       onStage?.('studio', null)
@@ -60,8 +63,8 @@ export function useWardrobe(userId) {
       return await prepareImage(blob, 1500)
     } catch (e) {
       if (e instanceof Cancelled) throw e
-      console.warn('Studio shot skipped:', e)
-      onStage?.('studio-skipped', e instanceof StudioSkip ? e.message : null)
+      if (!(e instanceof AlreadyClean)) console.warn('Studio shot skipped:', e)
+      onStage?.('studio-skipped', e instanceof AlreadyClean ? 'clean' : 'nocut')
       return null
     }
   }
@@ -112,60 +115,88 @@ export function useWardrobe(userId) {
 
   // ── Background job queue ──────────────────────────────────────────────
   // Lives here (not in a page) so photos keep processing while you switch tabs or edit other pieces.
+  // Several jobs run at once: while one photo is in background removal, others upload and get AI-tagged.
+  // Two kinds of job: 'add' (a new photo) and 'studio' (studio shot for a piece already in the closet).
   const [jobs, setJobs] = useState([])
   const { toast } = useToast()
   const toastRef = useRef(toast)
   toastRef.current = toast
   const queueRef = useRef([])
   const controllers = useRef(new Map())
-  const running = useRef(false)
+  const active = useRef(0)
+  const tally = useRef({ added: [], studio: 0, clean: 0, nocut: 0 })
   const addItemRef = useRef(addItem)
   addItemRef.current = addItem
+  const makeStudioRef = useRef(null)
 
   const patchJob = (id, p) => setJobs((list) => list.map((j) => (j.id === id ? { ...j, ...p } : j)))
   const dropJob = useCallback((id) => {
     setJobs((list) => {
       const job = list.find((j) => j.id === id)
-      if (job) URL.revokeObjectURL(job.preview)
+      if (job?.preview) URL.revokeObjectURL(job.preview)
       return list.filter((j) => j.id !== id)
     })
   }, [])
 
-  const pump = useCallback(async () => {
-    if (running.current) return
-    running.current = true
-    let added = []
-    while (queueRef.current.length) {
+  // One summary toast when everything has finished, not one per photo.
+  const summarize = () => {
+    const t = tally.current
+    tally.current = { added: [], studio: 0, clean: 0, nocut: 0 }
+    const parts = []
+    if (t.added.length === 1) parts.push(`Added “${t.added[0].name}”`)
+    else if (t.added.length > 1) parts.push(`${t.added.length} pieces added`)
+    if (t.studio) parts.push(`${t.studio} studio shot${t.studio > 1 ? 's' : ''} made`)
+    if (t.clean) parts.push(`${t.clean} already clean, left as ${t.clean > 1 ? 'they are' : 'it is'}`)
+    if (t.nocut) parts.push(`${t.nocut} kept as the original photo`)
+    if (parts.length) toastRef.current({ type: t.added.length || t.studio || t.clean ? 'success' : 'info', message: parts.join(' · ') })
+  }
+
+  const runJob = async (job, ctrl) => {
+    patchJob(job.id, { status: 'working', stage: 'prepare' })
+    const onStage = (stage, detail) => {
+      if (ctrl.signal.aborted) return
+      if (stage === 'studio-skipped' && detail) tally.current[detail]++
+      patchJob(job.id, stage === 'download' ? { stage, progress: detail } : { stage, note: detail ?? undefined })
+    }
+    try {
+      if (job.kind === 'studio') {
+        await makeStudioRef.current(job.item, onStage, ctrl.signal)
+        tally.current.studio++
+      } else {
+        const item = await addItemRef.current(job.file, { studio: job.studio, signal: ctrl.signal, onStage })
+        tally.current.added.push(item)
+      }
+      dropJob(job.id)
+    } catch (e) {
+      if (e instanceof Cancelled || ctrl.signal.aborted) return
+      if (job.kind === 'studio') {
+        // Pieces already in the closet just stay as they are; the summary says how many.
+        if (e instanceof AlreadyClean) tally.current.clean++
+        else if (e.name === 'StudioSkip') tally.current.nocut++
+        else toastRef.current({ type: 'error', message: `Studio shot for “${job.item.name}” failed: ${e.message}` })
+        dropJob(job.id)
+      } else {
+        patchJob(job.id, { status: 'error', error: e.message })
+        toastRef.current({ type: 'error', message: `A photo couldn't be added: ${e.message}` })
+      }
+    }
+  }
+
+  const limit = () => (window.matchMedia?.('(pointer: coarse)').matches ? 2 : 3)
+  const pump = () => {
+    while (active.current < limit() && queueRef.current.length) {
       const job = queueRef.current.shift()
       const ctrl = controllers.current.get(job.id)
       if (!ctrl || ctrl.signal.aborted) continue
-      patchJob(job.id, { status: 'working', stage: 'prepare' })
-      try {
-        const item = await addItemRef.current(job.file, {
-          studio: job.studio,
-          signal: ctrl.signal,
-          onStage: (stage, detail) => {
-            if (ctrl.signal.aborted) return
-            patchJob(job.id, stage === 'download' ? { stage, progress: detail } : { stage, note: detail ?? undefined })
-          },
-        })
-        dropJob(job.id)
-        added.push(item)
-      } catch (e) {
-        if (!(e instanceof Cancelled)) {
-          patchJob(job.id, { status: 'error', error: e.message })
-          toastRef.current({ type: 'error', message: `A photo couldn't be added: ${e.message}` })
-        }
-      } finally {
+      active.current++
+      runJob(job, ctrl).finally(() => {
+        active.current--
         controllers.current.delete(job.id)
-      }
+        pump()
+        if (!active.current && !queueRef.current.length) summarize()
+      })
     }
-    running.current = false
-    // One summary toast when the queue empties, not one per photo.
-    if (added.length === 1) toastRef.current({ type: 'success', message: `Added “${added[0].name}” to your closet` })
-    else if (added.length > 1) toastRef.current({ type: 'success', message: `${added.length} pieces added to your closet` })
-    added = []
-  }, [dropJob])
+  }
 
   const enqueue = (job) => {
     controllers.current.set(job.id, new AbortController())
@@ -176,12 +207,27 @@ export function useWardrobe(userId) {
   /** Queue photos for saving (studio → upload → AI tags). Returns immediately. */
   const addPhotos = useCallback((files, { studio = false } = {}) => {
     const fresh = Array.from(files).map((file) => ({
-      id: crypto.randomUUID(), file, studio, preview: URL.createObjectURL(file), status: 'queued',
+      id: crypto.randomUUID(), kind: 'add', file, studio, preview: URL.createObjectURL(file), status: 'queued',
     }))
     if (!fresh.length) return
     setJobs((list) => [...fresh, ...list])
     fresh.forEach(enqueue)
-  }, [pump]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const jobsRef = useRef(jobs)
+  jobsRef.current = jobs
+
+  /** Bulk: make studio shots for pieces already in the closet (skips ones that have one or are busy). */
+  const studioItems = useCallback((list) => {
+    const busyIds = new Set(jobsRef.current.filter((j) => j.kind === 'studio').map((j) => j.itemId))
+    const fresh = list.filter((i) => !isStudio(i) && !busyIds.has(i.id)).map((item) => ({
+      id: crypto.randomUUID(), kind: 'studio', item, itemId: item.id, status: 'queued',
+    }))
+    if (!fresh.length) return 0
+    setJobs((l) => [...l, ...fresh])
+    fresh.forEach(enqueue)
+    return fresh.length
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Stop a photo that's waiting or processing; anything already uploaded is removed. */
   const cancelJob = useCallback((id) => {
@@ -191,15 +237,13 @@ export function useWardrobe(userId) {
     dropJob(id)
   }, [dropJob])
 
-  const jobsRef = useRef(jobs)
-  jobsRef.current = jobs
   const retryJob = useCallback((id) => {
     const job = jobsRef.current.find((j) => j.id === id)
     if (!job) return
     const again = { ...job, status: 'queued', error: undefined, stage: undefined, note: undefined }
     setJobs((list) => list.map((j) => (j.id === id ? again : j)))
     enqueue(again)
-  }, [pump]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Warn before closing or reloading the page while photos are still being saved.
   const busy = jobs.some((j) => j.status !== 'error')
@@ -213,6 +257,7 @@ export function useWardrobe(userId) {
   /** Turn an existing item's photo into a studio shot (the current photo becomes the kept original). */
   const makeStudio = useCallback(async (item, onStage, signal) => {
     const check = () => { if (signal?.aborted) throw new Cancelled('Cancelled') }
+    onStage?.('studio', null)
     const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(item.image_path, 300)
     if (!signed?.signedUrl) throw new Error("Couldn't load the photo.")
     const src = await (await fetch(signed.signedUrl, { signal })).blob()
@@ -229,6 +274,7 @@ export function useWardrobe(userId) {
     setItems((prev) => prev.map((i) => (i.id === item.id ? data : i)))
     return data
   }, [])
+  makeStudioRef.current = makeStudio
 
   /** Go back to the original photo and delete the studio shot. */
   const revertStudio = useCallback(async (item) => {
@@ -287,10 +333,25 @@ export function useWardrobe(userId) {
     }
   }, [])
 
+  /** Bulk undoable delete: like softDelete, for many pieces at once (also stops their studio jobs). */
+  const softDeleteMany = useCallback((list) => {
+    const ids = new Set(list.map((i) => i.id))
+    jobsRef.current.filter((j) => ids.has(j.itemId)).forEach((j) => cancelJob(j.id))
+    const each = list.map((item) => softDelete(item))
+    return {
+      undo: () => each.forEach((p) => p.undo()),
+      commit: async () => {
+        const results = await Promise.allSettled(each.map((p) => p.commit()))
+        const failed = results.filter((r) => r.status === 'rejected').length
+        if (failed) throw new Error(`${failed} piece${failed > 1 ? 's' : ''} couldn't be deleted`)
+      },
+    }
+  }, [softDelete, cancelJob])
+
   const urlFor = useCallback((item) => (item ? urls[item.image_path] : undefined), [urls])
 
   return {
-    items, loading, error, addItem, updateItem, deleteItem, softDelete, makeStudio, revertStudio, urlFor,
-    jobs, addPhotos, cancelJob, retryJob, dismissJob: dropJob,
+    items, loading, error, addItem, updateItem, deleteItem, softDelete, softDeleteMany, makeStudio, revertStudio, urlFor,
+    jobs, addPhotos, studioItems, cancelJob, retryJob, dismissJob: dropJob,
   }
 }

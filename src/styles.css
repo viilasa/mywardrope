@@ -578,3 +578,42 @@ select { -webkit-appearance: none; appearance: none; background-image: url("data
 @media (display-mode: standalone) {
   .topbar { padding-top: max(14px, env(safe-area-inset-top)); }
 }
+
+/* ---------- Bulk select & per-piece studio progress ---------- */
+.toolbar-right { display: flex; gap: 8px; align-items: center; }
+.select-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.card-wrap { position: relative; display: flex; flex-direction: column; }
+.card-wrap > .card { flex: 1; width: 100%; }
+.card-busy {
+  position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center;
+  background: rgba(255,252,246,.72); font-size: 12.5px; font-weight: 500; color: var(--ink);
+}
+.card-busy.working::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.6) 50%, transparent 70%); background-size: 250% 100%;
+  animation: shimmer 1.4s infinite linear;
+}
+.card-busy > span { position: relative; z-index: 1; }
+.select-check {
+  position: absolute; top: 8px; left: 8px; z-index: 2; width: 26px; height: 26px; border-radius: 50%; pointer-events: none;
+  border: 2px solid #fff; background: rgba(28,26,23,.28); color: #fff; display: grid; place-items: center;
+  font-size: 14px; font-weight: 700; box-shadow: 0 1px 4px rgba(0,0,0,.25);
+}
+.card-wrap.selected .select-check { background: var(--accent); border-color: var(--accent); }
+.card-wrap.selected > .card { outline: 2.5px solid var(--accent); outline-offset: -2.5px; }
+.card-wrap.selecting > .card:active { transform: scale(.97); }
+.bulk-bar {
+  position: fixed; z-index: 46; left: 50%; transform: translateX(-50%); bottom: 24px; width: min(560px, calc(100% - 24px));
+  background: var(--paper); border: 1px solid var(--line); border-radius: 20px; padding: 12px 14px;
+  box-shadow: 0 14px 36px -10px rgba(28,26,23,.45); animation: rise .2s ease-out;
+}
+.bulk-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 14px; }
+.bulk-count { font-weight: 600; }
+.bulk-actions { display: flex; gap: 8px; }
+.bulk-actions .btn { flex: 1; justify-content: center; white-space: nowrap; }
+.bulk-actions .btn:disabled { opacity: .45; }
+@media (max-width: 680px) {
+  .bulk-bar { bottom: calc(76px + env(safe-area-inset-bottom)); border-radius: 18px; }
+  .toolbar-right .search { flex: 1; }
+  .bulk-actions .btn { padding-left: 10px; padding-right: 10px; font-size: 13.5px; }
+}
