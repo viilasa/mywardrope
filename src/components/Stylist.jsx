@@ -11,7 +11,7 @@ const cache = new Map()
 let lastSession = null // { userId, form, key }
 
 const closetFingerprint = (items) =>
-  items.map((i) => [i.id, i.category, i.formality, i.notes, i.colors.join('/')].join(':')).sort().join('|')
+  items.map((i) => [i.id, i.category, i.formality, i.notes, i.colors.join('/'), (i.wear_tags ?? []).join('/')].join(':')).sort().join('|')
 
 export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId, goToCloset }) {
   const restored = lastSession?.userId === userId ? lastSession.form : null
@@ -57,7 +57,7 @@ export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId
     showResults()
     try {
       const data = await generateOutfits({ occasion: effectiveOccasion, weather, vibe, count: looks, anchor_id: anchor?.id ?? null })
-      if (!data.outfits.length) setErr("Couldn't build a complete outfit from your closet for this brief. Try another occasion or add pieces.")
+      if (!data.outfits.length && !data.verdict) setErr("Couldn't build a complete outfit from your closet for this brief. Try another occasion or add pieces.")
       else cache.set(key, data)
       setResult(data)
     } catch (e) { setErr(e.message) } finally { setBusy(false) }
@@ -149,6 +149,15 @@ export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId
         )}
         {result && (
           <div className={busy ? 'looks dim' : 'looks'}>
+            {result.verdict && (
+              <div className={result.outfits.length ? 'verdict panel' : 'verdict panel full'}>
+                <p className="eyebrow">{result.outfits.length ? 'An honest note' : 'Nothing here is right for this, yet'}</p>
+                <p className="verdict-text">{result.verdict}</p>
+                {!result.outfits.length && result.wardrobe_gap && (
+                  <p className="verdict-fix"><span className="strong">What would fix it:</span> {result.wardrobe_gap}</p>
+                )}
+              </div>
+            )}
             {result.outfits.map((o, idx) => {
               const liked = !!likes.findLike(o.item_ids)
               return (
@@ -165,7 +174,7 @@ export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId
                 </article>
               )
             })}
-            {result.wardrobe_gap && (
+            {result.wardrobe_gap && result.outfits.length > 0 && (
               <div className="gap">
                 <p className="eyebrow">Would unlock more looks</p>
                 <p>{result.wardrobe_gap}</p>

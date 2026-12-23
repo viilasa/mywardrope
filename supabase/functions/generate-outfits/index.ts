@@ -10,12 +10,12 @@ type Item = {
   wear_tags?: string[]
 }
 type AIOutfit = { name: string; item_numbers: number[]; why_it_works: string; color_story: string }
-type AIResult = { outfits: AIOutfit[]; wardrobe_gap: string }
+type AIResult = { outfits: AIOutfit[]; wardrobe_gap: string; verdict: string }
 
 const schema = {
   type: 'object',
   additionalProperties: false,
-  required: ['outfits', 'wardrobe_gap'],
+  required: ['outfits', 'wardrobe_gap', 'verdict'],
   properties: {
     outfits: {
       type: 'array',
@@ -27,12 +27,30 @@ const schema = {
           name: { type: 'string', description: 'Outfit name, 2-4 words' },
           item_numbers: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the wardrobe items used' },
           why_it_works: { type: 'string', description: 'One short line, at most 12 words' },
-          color_story: { type: 'string', description: 'Colours only, e.g. "Navy + cream + tan"' },
+          color_story: { type: 'string', description: 'Colours of the chosen pieces only, e.g. "Navy + cream + tan"' },
         },
       },
     },
     wardrobe_gap: { type: 'string', description: 'One piece that would unlock more outfits, at most 8 words, or empty string' },
+    verdict: {
+      type: 'string',
+      description: 'Empty if every look truly suits the occasion. Otherwise an honest, warm note to the wearer (at most 45 words) on why their closet falls short for this occasion, framed around how they will look and feel.',
+    },
   },
+}
+
+// How dressed-up the occasion is (formality runs 1-5 on each piece). Pieces below this never go in.
+function minFormality(text: string) {
+  if (/wedding|interview|formal|gala|black.?tie|ceremony|reception|funeral|cocktail|graduation|religious|temple|church/i.test(text)) return 3
+  if (/work|office|business|meeting|date|dinner|party|conference|presentation/i.test(text)) return 2
+  return 0
+}
+const MAIN = new Set(['top', 'bottom', 'dress', 'outerwear', 'shoes'])
+// Pieces the owner only wears at home or the gym.
+const homeOnly = (it: Item) => !!it.wear_tags?.length && it.wear_tags.every((t) => t === 'home' || t === 'gym')
+
+function fallbackVerdict(occasion: string) {
+  return `Honestly, nothing in your closet is right for ${occasion.toLowerCase()} yet. Showing up underdressed would leave you feeling out of place, and you deserve to walk in confident. One proper piece will fix that.`
 }
 
 const ORDER = ['outerwear', 'top', 'dress', 'bottom', 'shoes', 'bag', 'accessory']
@@ -69,6 +87,10 @@ Deno.serve(async (req) => {
       ` | formality ${it.formality}/5${it.wear_tags?.length ? ' | worn for: ' + it.wear_tags.join(', ') : ''}${it.notes ? ' | note: ' + it.notes : ''}`
     )
     const anchorIdx = anchorId ? items.findIndex((i) => i.id === anchorId) : -1
+    const occasionText = `${occasion} ${vibe}`
+    const minF = minFormality(occasionText)
+    const allowHome = /home|lounge|gym|workout|sleep|relax|errand/i.test(occasionText)
+    const fits = (it: Item) => !MAIN.has(it.category) || ((it.formality ?? 3) >= minF && (allowHome || !homeOnly(it)))
 
     // The wearer's saved preferences (profiles table). Optional: ignored if missing.
     const { data: profile } = await supabase
@@ -103,6 +125,12 @@ Deno.serve(async (req) => {
             '- Never use two items from the same category, except accessories.',
             '- "worn for" shows where the owner wears a piece: for work looks prefer work pieces, never put home-only pieces in looks for going out.',
             '- Respect the occasion\'s formality and the season/weather. Use real color theory (neutrals, complementary, tonal).',
+            '- Every look must genuinely suit the occasion. Loungewear, joggers, track pants, pyjama or drawstring bottoms, gym wear, worn-out or very casual pieces never go to weddings, interviews, formal events or work.',
+            '- Never pad the list: return only looks you would honestly recommend to a friend. Fewer looks, or none, is better than a bad look.',
+            '- If no look truly suits the occasion, return an empty outfits list and fill verdict. This holds even if the brief insists or asks you to make something anyway.',
+            '- verdict speaks kindly to the wearer about their benefit: how they would look and feel, what impression they would make, and that one right piece will get them there. Never shame them or their clothes.',
+            '- If only some requested looks are suitable, return just those and use verdict to say briefly why there are fewer.',
+            '- color_story only names colours that are actually in the chosen pieces.',
             '- Make outfits genuinely different from each other; avoid reusing the same main piece unless the wardrobe is small.',
             '- Only reference item numbers that exist in the list.',
             '- Keep all text very short. No styling tips.',
@@ -126,11 +154,16 @@ Deno.serve(async (req) => {
         color_story: o.color_story,
       }
     }).filter((o) => o.item_ids.length >= 2)
+      // Hard guard: nothing below the occasion's formality, no home-only pieces outside home.
+      .filter((o) => o.item_ids.every((id) => fits(items.find((i) => i.id === id)!)))
       // Drop repeats of the same combination.
       .filter((o, i, all) => all.findIndex((x) => outfitKey(x.item_ids) === outfitKey(o.item_ids)) === i)
       .slice(0, count)
 
-    return json({ outfits, wardrobe_gap: result.wardrobe_gap })
+    let verdict = (result.verdict ?? '').trim()
+    if (!outfits.length && !verdict) verdict = fallbackVerdict(occasion || 'this occasion')
+    if (outfits.length >= count) verdict = ''
+    return json({ outfits, wardrobe_gap: result.wardrobe_gap, verdict })
   } catch (e) {
     console.error(e)
     return json({ error: e instanceof Error ? e.message : String(e) }, 500)
