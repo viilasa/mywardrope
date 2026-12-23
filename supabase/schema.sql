@@ -112,3 +112,7 @@ select u.id,
        u.raw_user_meta_data->>'avatar_url'
 from auth.users u
 on conflict (id) do nothing;
+
+-- Brand + wear-for tags
+alter table public.items add column if not exists brand text not null default '';
+alter table public.items add column if not exists wear_tags text[] not null default '{}';
