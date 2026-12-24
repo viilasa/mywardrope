@@ -6,10 +6,12 @@ export async function chatJSON<T>(opts: {
   schema: Record<string, unknown>
   messages: unknown[]
   maxTokens?: number
+  model?: string        // overrides OPENAI_MODEL for this call
+  temperature?: number
 }): Promise<T> {
   const apiKey = Deno.env.get('OPENAI_API_KEY')
   if (!apiKey) throw new Error('OPENAI_API_KEY secret is not set on the Supabase project.')
-  const model = Deno.env.get('OPENAI_MODEL') ?? 'gpt-4o-mini'
+  const model = opts.model || Deno.env.get('OPENAI_MODEL') || 'gpt-4o-mini'
 
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
@@ -18,6 +20,7 @@ export async function chatJSON<T>(opts: {
       model,
       messages: opts.messages,
       ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+      ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
       response_format: {
         type: 'json_schema',
         json_schema: { name: opts.name, strict: true, schema: opts.schema },

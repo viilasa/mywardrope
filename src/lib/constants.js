@@ -13,6 +13,8 @@ export const WEAR_TAGS = ['work', 'home', 'outside', 'party', 'gym', 'travel']
 export const wearLabel = (t = '') => t.charAt(0).toUpperCase() + t.slice(1)
 export const cleanTag = (t = '') => t.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 24)
 export const FORMALITY = ['', 'Lounge', 'Casual', 'Smart casual', 'Business', 'Black tie']
+// Quick style directions for the stylist brief.
+export const VIBES = ['Quiet luxury', 'Old money', 'Relaxed tailoring', 'Clean minimal', 'Tonal', 'Streetwear', 'Preppy', 'Korean minimal', 'Resort', 'Boho', 'Y2K']
 export const OCCASIONS = ['Everyday', 'Work', 'Date night', 'Brunch', 'Party', 'Travel', 'Wedding guest', 'Gym']
 export const WEATHER = ['Hot', 'Warm', 'Mild', 'Cool', 'Cold', 'Rainy']
 

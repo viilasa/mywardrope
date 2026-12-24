@@ -641,3 +641,9 @@ select { -webkit-appearance: none; appearance: none; background-image: url("data
 .verdict-fix { margin: 14px 0 0; }
 
 .title-hint { margin: -12px 0 16px; }
+
+/* Stylist: aesthetic label and how-to-wear tip on each look */
+.aesthetic { display: inline-block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; font-weight: 600; color: var(--ink); background: var(--accent-soft, rgba(180, 90, 50, .1)); border-radius: 999px; padding: 4px 10px; margin-bottom: 8px; }
+.styling-tip { margin: 10px 0 0; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 14px; }
+.styling-tip span { color: var(--accent); margin-right: 4px; }
+.brief .field .chips + input { margin-top: 10px; }

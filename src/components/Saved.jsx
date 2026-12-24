@@ -16,7 +16,7 @@ export function LikedGrid({ likes, wardrobe, limit }) {
       await likes.unlike(o.id)
       toast({
         message: `Removed “${o.name}”`,
-        action: { label: 'Undo', onClick: () => likes.like({ name: o.name, item_ids: o.item_ids, why_it_works: o.why_it_works }, o.occasion).catch(() => {}) },
+        action: { label: 'Undo', onClick: () => likes.like({ name: o.name, item_ids: o.item_ids, why_it_works: o.why_it_works, styling_tip: o.styling_tip }, o.occasion).catch(() => {}) },
       })
     } catch (e) { setErr(e.message) } finally { setBusy((b) => ({ ...b, [o.id]: false })) }
   }
@@ -35,6 +35,7 @@ export function LikedGrid({ likes, wardrobe, limit }) {
               </div>
               {o.occasion && <p className="color-story">{o.occasion}</p>}
               {o.why_it_works && <p>{o.why_it_works}</p>}
+              {o.styling_tip && <p className="styling-tip"><span aria-hidden="true">✦</span> {o.styling_tip}</p>}
             </div>
           </article>
         ))}

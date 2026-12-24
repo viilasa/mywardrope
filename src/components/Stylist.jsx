@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { generateOutfits } from '../lib/ai'
-import { OCCASIONS, WEATHER } from '../lib/constants'
+import { OCCASIONS, WEATHER, VIBES } from '../lib/constants'
 import { closetCapacity } from '../../supabase/functions/_shared/closet.ts'
 import OutfitBoard from './OutfitBoard'
 import { useToast } from './Toaster'
@@ -56,7 +56,9 @@ export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId
     setBusy(true)
     showResults()
     try {
-      const data = await generateOutfits({ occasion: effectiveOccasion, weather, vibe, count: looks, anchor_id: anchor?.id ?? null })
+      // "New ideas" tells the stylist what's already on screen so it brings different looks.
+      const avoid = fresh && result ? result.outfits.map((o) => o.item_ids) : []
+      const data = await generateOutfits({ occasion: effectiveOccasion, weather, vibe, count: looks, anchor_id: anchor?.id ?? null, avoid })
       if (!data.outfits.length && !data.verdict) setErr("Couldn't build a complete outfit from your closet for this brief. Try another occasion or add pieces.")
       else cache.set(key, data)
       setResult(data)
@@ -121,9 +123,14 @@ export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId
           </div>
         </div>
 
-        <label className="field"><span>Vibe (optional)</span>
-          <input value={vibe} onChange={(e) => setVibe(e.target.value)} placeholder="effortless, monochrome, a pop of color…" />
-        </label>
+        <div className="field"><span>Vibe (optional)</span>
+          <div className="chips">
+            {VIBES.map((v) => (
+              <button key={v} type="button" className={vibe === v ? 'chip active' : 'chip'} onClick={() => setVibe(vibe === v ? '' : v)}>{v}</button>
+            ))}
+          </div>
+          <input value={vibe} onChange={(e) => setVibe(e.target.value)} placeholder="…or your own: effortless, a pop of colour" aria-label="Vibe" />
+        </div>
 
         {capacity.max > 1 && (
           <label className="field"><span>How many looks: {looks}</span>
@@ -164,12 +171,14 @@ export default function Stylist({ wardrobe, likes, userId, anchorId, setAnchorId
                 <article key={idx} className="look panel">
                   <OutfitBoard itemIds={o.item_ids} wardrobe={wardrobe} />
                   <div className="look-body">
+                    {o.aesthetic && <span className="aesthetic">{o.aesthetic}</span>}
                     <div className="row between">
                       <h3 className="display">{o.name}</h3>
                       <HeartButton liked={liked} busy={hearting[idx]} onClick={() => heart(o, idx)} />
                     </div>
                     {o.color_story && <p className="color-story">{o.color_story}</p>}
                     {o.why_it_works && <p>{o.why_it_works}</p>}
+                    {o.styling_tip && <p className="styling-tip"><span aria-hidden="true">✦</span> {o.styling_tip}</p>}
                   </div>
                 </article>
               )

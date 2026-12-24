@@ -26,7 +26,7 @@ export function useLikes(userId) {
 
   const like = useCallback(async (outfit, occasion = '') => {
     const { data, error } = await supabase.from('outfits').insert({
-      name: outfit.name, occasion, item_ids: outfit.item_ids, why_it_works: outfit.why_it_works || '',
+      name: outfit.name, occasion, item_ids: outfit.item_ids, why_it_works: outfit.why_it_works || '', styling_tip: outfit.styling_tip || '',
     }).select().single()
     if (error) throw new Error(error.message)
     setLikes((list) => [data, ...(list ?? [])])
